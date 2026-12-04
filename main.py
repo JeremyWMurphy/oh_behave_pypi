@@ -14,19 +14,27 @@ warnings.filterwarnings(
 )
 
 def main() -> None:
-    cfg = ExperimentConfig(
-        
-        # Override specific experiment parameters:
-        serial_port = "/dev/ttyACM0",
-        n_trials = 300,
-        sig_amps = [0.5, 1.0, 2.0, 4.0],
+    
+    # Override specific experiment parameters:
+    n_trials=300
+    sig_amps=[0.5, 1.0, 2.0, 4.0]
+    prcnt_amps=[ 1.0/len(sig_amps) for x in sig_amps]
 
-        # Override specific hardware/state-machine timing parameters:
-        tp = TeensyParams(
-            enforceEarlyLick = 0,  
-            valveLen = 350,        
-            respLen = 700,         
-        ),
+    #Override specific hardware/state-machine timing parameters:
+    enforceEarlyLick=0  
+    valveLen=350        
+    respLen=700
+      
+    cfg = ExperimentConfig(
+        #serial_port=serial_port,
+        n_trials=n_trials,
+        sig_amps=sig_amps,
+        prcnt_amps=prcnt_amps,
+        tp =TeensyParams(
+            enforceEarlyLick=enforceEarlyLick,
+            valveLen=valveLen,
+            respLen=respLen,
+        )
     )
 
     app = QApplication(sys.argv)

@@ -22,7 +22,7 @@ class ExperimentConfig:
     # Teensy comms & display
     baud_rate: int = 115200
     serial_port: str = ""
-    teensy_fs: int = 5000
+    teensy_fs: int = field(default_factory=lambda: 10000)
     n_sec_disp: int = 10
     max_plot_points: int = 2000 # this is for decimating down the data for display
 
@@ -123,6 +123,8 @@ def has_n_repeats(trls: list[int], n: int) -> bool:
 def build_trial_pool(cfg: ExperimentConfig) -> tuple[list[int], dict[int, str]]:
     trls: list[int] = []
     ttype_dict: dict[int, str] = {}
+
+
 
     n_opto_trials = int(np.ceil(cfg.n_trials * cfg.prcnt_opto))
     for i, opto_t in enumerate(cfg.opto_times, start=1):
