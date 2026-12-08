@@ -1,4 +1,5 @@
 import sys
+import os; os.environ.setdefault("NO_AT_BRIDGE", "1")
 from PySide6.QtWidgets import QApplication
 
 from oh_behave_pypi.config import ExperimentConfig, TeensyParams

@@ -43,6 +43,8 @@ class OhBehaveWindow(QMainWindow):
         self.camera = camera or CameraController(cfg)
         self.runner = TaskRunner(cfg, teensy, camera=self.camera)
         self.selected_run_type = 1
+        self._base_lores_w: int = cfg.cam_lores_res[0]
+        self._cam_ui_override: bool = False
 
         self.setWindowTitle("oh_behave — Teensy 4.1 Behavioral Controller")
         self.resize(1380, 780)
@@ -93,6 +95,11 @@ class OhBehaveWindow(QMainWindow):
                 border: 1px solid #444444;
                 padding: 4px 6px;
             }
+            QLineEdit:disabled, QComboBox:disabled {
+                color: #666666;
+                border-color: #222222;
+                background-color: #070707;
+            }
             QCheckBox {
                 spacing: 6px;
                 color: #FFFFFF;
@@ -105,12 +112,12 @@ class OhBehaveWindow(QMainWindow):
                 border-radius: 2px;
             }
             QCheckBox::indicator:checked {
-                background-color: #1f4e5f;
-                border-color: #75f5f3;
+                background-color: #157e0b;
+                border-color: #8ff575;
             }
             QTextEdit {
                 background-color: #050505;
-                color: #00FF00;
+                color: #f9fcf9ff;
                 border: 1px solid #333333;
                 font-family: monospace;
             }
@@ -359,6 +366,38 @@ class OhBehaveWindow(QMainWindow):
         self.cam_preview_btn.clicked.connect(self._toggle_camera_preview)
         cam_controls.addWidget(self.cam_preview_btn)
 
+        cam_controls.addWidget(QLabel("Zoom:"))
+        self.cam_zoom_combo = QComboBox()
+        for pct in range(25, 201, 25):
+            self.cam_zoom_combo.addItem(f"{pct}%", pct)
+        self.cam_zoom_combo.addItem("Fit", None)
+        self.cam_zoom_combo.setCurrentText("100%")
+        self.cam_zoom_combo.currentIndexChanged.connect(self._on_camera_zoom_changed)
+        cam_controls.addWidget(self.cam_zoom_combo)
+
+        cam_controls.addWidget(QLabel("Size:"))
+        self.cam_res_combo = QComboBox()
+        for res in (
+            (320, 240),
+            (640, 480),
+            (800, 600),
+            (1024, 768),
+            (1280, 720),
+            (1440, 1080),
+            (1920, 1080),
+        ):
+            self.cam_res_combo.addItem(f"{res[0]}x{res[1]}", res)
+        self.cam_res_combo.currentIndexChanged.connect(self._on_camera_stream_params_changed)
+        cam_controls.addWidget(self.cam_res_combo)
+
+        cam_controls.addWidget(QLabel("FPS:"))
+        self.cam_fps_combo = QComboBox()
+        for fps in (15, 30, 45, 60, 90, 120):
+            self.cam_fps_combo.addItem(f"{fps}", fps)
+        self.cam_fps_combo.currentIndexChanged.connect(self._on_camera_stream_params_changed)
+        cam_controls.addWidget(self.cam_fps_combo)
+        self._sync_camera_controls_from_cfg()
+
         self.cam_status_label = QLabel("Camera idle")
         self.cam_status_label.setStyleSheet("font-size: 13px; color: #CCCCCC; padding-left: 8px;")
         cam_controls.addWidget(self.cam_status_label, stretch=1)
@@ -421,13 +460,58 @@ class OhBehaveWindow(QMainWindow):
         self.psych_plot.getAxis("bottom").setTicks([[(v, str(v)) for v in x_ticks]])
         self.psych_curve.setData(x_ticks, [0.0] * len(x_ticks))
 
+    def _sync_camera_controls_from_cfg(self) -> None:
+        self.cam_res_combo.blockSignals(True)
+        res_idx = self.cam_res_combo.findData(self.cfg.cam_res)
+        if res_idx < 0:
+            w, h = self.cfg.cam_res
+            self.cam_res_combo.addItem(f"{w}x{h}", self.cfg.cam_res)
+            res_idx = self.cam_res_combo.count() - 1
+        self.cam_res_combo.setCurrentIndex(res_idx)
+        self.cam_res_combo.blockSignals(False)
+
+        self.cam_fps_combo.blockSignals(True)
+        fps_idx = self.cam_fps_combo.findData(self.cfg.cam_fps)
+        if fps_idx < 0:
+            self.cam_fps_combo.addItem(f"{self.cfg.cam_fps}", self.cfg.cam_fps)
+            fps_idx = self.cam_fps_combo.count() - 1
+        self.cam_fps_combo.setCurrentIndex(fps_idx)
+        self.cam_fps_combo.blockSignals(False)
+
+    def _on_camera_stream_params_changed(self, _index: int) -> None:
+        if self.camera.get_status()["recording"]:
+            self._sync_camera_controls_from_cfg()
+            return
+        new_res = self.cam_res_combo.currentData()
+        new_fps = self.cam_fps_combo.currentData()
+        if not new_res or not new_fps:
+            return
+        w, h = int(new_res[0]), int(new_res[1])
+        lores_w = max(2, (min(self._base_lores_w, w) // 2) * 2)
+        lores_h = max(2, min(h, (int(round(lores_w * h / w)) // 2) * 2))
+
+        self.cfg.cam_res = (w, h)
+        self.cfg.cam_lores_res = (lores_w, lores_h)
+        self.cfg.cam_fps = int(new_fps)
+        self.runner.cfg.cam_res = (w, h)
+        self.runner.cfg.cam_lores_res = (lores_w, lores_h)
+        self.runner.cfg.cam_fps = int(new_fps)
+        self._cam_ui_override = True
+        self._last_cam_seq = -1
+        self._last_cam_status = None
+        self.camera.apply_config(self.cfg)
+
     def _on_save_video_toggled(self, checked: bool) -> None:
         self.cfg.cam_enabled = checked
         self.runner.cfg.cam_enabled = checked
         self._last_cam_status = None
 
     def _load_and_apply_config(
-        self, file_path: str, sync_teensy: bool = True, sync_video_cb: bool = True
+        self,
+        file_path: str,
+        sync_teensy: bool = True,
+        sync_video_cb: bool = True,
+        sync_cam_controls: bool = True,
     ) -> bool:
         try:
             new_cfg = load_config_file(file_path)
@@ -444,10 +528,19 @@ class OhBehaveWindow(QMainWindow):
             self.save_video_cb.setChecked(new_cfg.cam_enabled)
             self.save_video_cb.blockSignals(False)
 
+        if sync_cam_controls:
+            self._base_lores_w = new_cfg.cam_lores_res[0]
+            self._cam_ui_override = False
+        elif self._cam_ui_override:
+            new_cfg.cam_res = self.cfg.cam_res
+            new_cfg.cam_lores_res = self.cfg.cam_lores_res
+            new_cfg.cam_fps = self.cfg.cam_fps
+
         self.cfg = new_cfg
         self.teensy.apply_config(new_cfg, sync_teensy=sync_teensy)
         self.runner.apply_config(new_cfg)
         self.camera.apply_config(new_cfg)
+        self._sync_camera_controls_from_cfg()
         self._last_trace_seq = -1
         self._last_cam_seq = -1
         self._last_cam_status = None
@@ -503,6 +596,10 @@ class OhBehaveWindow(QMainWindow):
         if is_cam_tab:
             self._last_cam_seq = -1
 
+    def _on_camera_zoom_changed(self, _index: int) -> None:
+        self._last_cam_seq = -1
+        self._refresh_camera_tab()
+
     def _toggle_camera_preview(self) -> None:
         status = self.camera.get_status()
         if status["previewing"]:
@@ -531,6 +628,8 @@ class OhBehaveWindow(QMainWindow):
         if status_key != self._last_cam_status:
             self._last_cam_status = status_key
             self.cam_preview_btn.setText("Stop Preview" if previewing else "Start Preview")
+            self.cam_res_combo.setEnabled(not recording)
+            self.cam_fps_combo.setEnabled(not recording)
             rec_w, rec_h = self.cfg.cam_res
             if err:
                 self.cam_status_label.setText(f"Camera error: {err}")
@@ -569,10 +668,18 @@ class OhBehaveWindow(QMainWindow):
                 h, w = frame.shape
                 img = QImage(frame.data, w, h, w, QImage.Format.Format_Grayscale8)
                 pixmap = QPixmap.fromImage(img)
-                target_sz = self.cam_preview_label.contentsRect().size()
-                if target_sz.width() > 10 and target_sz.height() > 10:
+                zoom_pct = self.cam_zoom_combo.currentData()
+                if zoom_pct is None:
+                    target_sz = self.cam_preview_label.contentsRect().size()
+                    if target_sz.width() > 10 and target_sz.height() > 10:
+                        pixmap = pixmap.scaled(
+                            target_sz, Qt.KeepAspectRatio, Qt.FastTransformation
+                        )
+                elif zoom_pct != 100:
+                    target_w = max(1, (w * int(zoom_pct)) // 100)
+                    target_h = max(1, (h * int(zoom_pct)) // 100)
                     pixmap = pixmap.scaled(
-                        target_sz, Qt.KeepAspectRatio, Qt.FastTransformation
+                        target_w, target_h, Qt.KeepAspectRatio, Qt.FastTransformation
                     )
                 self.cam_preview_label.setPixmap(pixmap)
 
@@ -588,12 +695,16 @@ class OhBehaveWindow(QMainWindow):
         cfg_path = self.config_path_edit.text().strip()
         if cfg_path:
             if not self._load_and_apply_config(
-                cfg_path, sync_teensy=self.teensy.is_connected, sync_video_cb=False
+                cfg_path,
+                sync_teensy=self.teensy.is_connected,
+                sync_video_cb=False,
+                sync_cam_controls=False,
             ):
                 return
         else:
             self.cfg.cam_enabled = self.save_video_cb.isChecked()
 
+        self._cam_ui_override = False
         self.teensy.clear_traces()
         self._last_trace_seq = -1
         if not self.teensy.is_connected:
@@ -608,6 +719,9 @@ class OhBehaveWindow(QMainWindow):
         self.create_cfg_btn.setEnabled(False)
         self.config_path_edit.setEnabled(False)
         self.save_video_cb.setEnabled(False)
+        if self.cfg.cam_enabled and self.selected_run_type != 4:
+            self.cam_res_combo.setEnabled(False)
+            self.cam_fps_combo.setEnabled(False)
         self.runner.start(
             run_type=self.selected_run_type,
             base_save_dir=self.path_label.text(),
@@ -630,6 +744,9 @@ class OhBehaveWindow(QMainWindow):
         self.create_cfg_btn.setEnabled(True)
         self.config_path_edit.setEnabled(True)
         self.save_video_cb.setEnabled(True)
+        if not self.camera.get_status()["recording"]:
+            self.cam_res_combo.setEnabled(True)
+            self.cam_fps_combo.setEnabled(True)
 
     def _refresh_ui(self) -> None:
         state = self.runner.snapshot_ui_state()

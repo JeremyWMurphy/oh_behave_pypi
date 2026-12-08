@@ -14,6 +14,7 @@ from oh_behave_pypi.config import (
     format_config_lines,
     has_n_repeats,
     map_jm,
+    save_config_file,
 )
 from oh_behave_pypi.teensy_io import TeensyController
 
@@ -139,6 +140,7 @@ class TaskRunner:
             run_id = f"{prefix}_{stamp}"
             save_dir = Path(base_save_dir) / run_id
             save_dir.mkdir(parents=True, exist_ok=True)
+            save_config_file(self.cfg, save_dir / "config.toml")
 
             stream_fh = open(save_dir / "data_stream.bin", "wb")
             sync_fh = open(save_dir / "teensy_sync.csv", "wb")

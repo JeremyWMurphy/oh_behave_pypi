@@ -33,6 +33,7 @@ class CameraController:
         self._sync_path: Path | None = None
         self._rec_start_boottime_ns: int | None = None
         self._lores_size: tuple[int, int] = cfg.cam_lores_res
+        self._configured_stream: tuple[tuple[int, int], tuple[int, int], int] | None = None
 
         self._is_previewing: bool = False
         self._is_recording: bool = False
@@ -63,13 +64,11 @@ class CameraController:
         with self._hw_lock:
             was_previewing = self._is_previewing
             is_recording = self._is_recording
-            old_cfg = self.cfg
             self.cfg = cfg
 
+            desired_stream = (cfg.cam_res, cfg.cam_lores_res, cfg.cam_fps)
             stream_changed = (
-                cfg.cam_res != old_cfg.cam_res
-                or cfg.cam_lores_res != old_cfg.cam_lores_res
-                or cfg.cam_fps != old_cfg.cam_fps
+                self._configured_stream is not None and desired_stream != self._configured_stream
             )
             if stream_changed and not is_recording:
                 self._close_camera_locked()
@@ -122,6 +121,11 @@ class CameraController:
                 with self._lock:
                     self._lores_size = tuple(actual_cfg["lores"]["size"])
             self._picam2.start()
+            self._configured_stream = (
+                self.cfg.cam_res,
+                self.cfg.cam_lores_res,
+                self.cfg.cam_fps,
+            )
             self._set_error("")
             return True
         except Exception as exc:
@@ -132,6 +136,7 @@ class CameraController:
     def _close_camera_locked(self) -> None:
         picam = self._picam2
         self._picam2 = None
+        self._configured_stream = None
         if picam is not None:
             try:
                 if getattr(picam, "started", False):
