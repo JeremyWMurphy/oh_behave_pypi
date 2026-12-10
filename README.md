@@ -54,11 +54,28 @@ oh_behave_pypi/
 ## Installation
 
 ### Requirements
-- **Python**: `>= 3.13`
+- **Python**: `>= 3.11` (compatible with Raspberry Pi OS Bookworm Python 3.11 and Trixie / desktop Python 3.13+)
 - **Core dependencies** (managed in `pyproject.toml`): `PySide6`, `pyqtgraph`, `numpy`, `pyserial`
-- **Optional (Raspberry Pi Camera)**: `picamera2` (installed via Raspberry Pi OS system packages; if unavailable on macOS/desktop Linux, the app still runs normally with camera capture gracefully disabled).
+- **Optional (Raspberry Pi Camera)**: `python3-picamera2` and `python3-libcamera` installed via `apt` (if unavailable on macOS/desktop Linux, the app still runs normally with camera capture gracefully disabled).
 
-### Setup with `uv`
+### Setup on Raspberry Pi (with Pi Camera)
+`picamera2` and `libcamera` are system `apt` packages compiled against `/usr/bin/python3`, so the virtual environment must use the system Python with `--system-site-packages`:
+
+```bash
+sudo apt update
+sudo apt install -y python3-picamera2 python3-libcamera
+
+rm -rf .venv
+uv venv --python /usr/bin/python3 --system-site-packages
+uv sync
+```
+
+Verify the camera is visible inside `.venv` (and that `uv run` preserves it):
+```bash
+uv run python -c "from picamera2 import Picamera2; print(Picamera2.global_camera_info())"
+```
+
+### Setup on macOS / Desktop Linux (without Pi Camera)
 ```bash
 uv sync
 ```
@@ -77,9 +94,8 @@ Upload to a Teensy 4.1 board.
 
 ### Launch the Main Controller
 ```bash
-.venv/bin/python main.py
+uv run main.py
 ```
-*(or `uv run python main.py`)*
 
 1. Select the Teensy serial port in the top bar and click **Connect**.
 2. Choose an output directory with **Save Folder...**.
