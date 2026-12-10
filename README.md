@@ -63,7 +63,7 @@ oh_behave_pypi/
 
 ```bash
 sudo apt update
-sudo apt install -y python3-picamera2 python3-libcamera
+sudo apt install -y python3-picamera2 python3-libcamera libxcb-cursor0
 
 rm -rf .venv
 uv venv --python /usr/bin/python3 --system-site-packages

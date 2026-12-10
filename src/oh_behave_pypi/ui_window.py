@@ -67,7 +67,7 @@ class OhBehaveWindow(QMainWindow):
         self._last_title: str = ""
         self._last_highlight: int = -1
         self._last_cam_seq: int = -1
-        self._last_cam_status: tuple[bool, bool, str, tuple[int, int], int, bool] | None = None
+        self._last_cam_status: tuple | None = None
 
         self.setWindowTitle("oh_behave — Teensy 4.1 Behavioral Controller")
         self.resize(1460, 860)
@@ -1233,10 +1233,16 @@ class OhBehaveWindow(QMainWindow):
         previewing = bool(status["previewing"])
         recording = bool(status["recording"])
         err = str(status["last_error"])
+        stalled = bool(status.get("stalled", False))
+        model = str(status.get("model", ""))
+        eff_fps = float(status.get("effective_fps", self.cfg.cam_fps))
         status_key = (
             previewing,
             recording,
             err,
+            stalled,
+            model,
+            round(eff_fps, 1),
             self.cfg.cam_res,
             self.cfg.cam_fps,
             self.cfg.cam_enabled,
@@ -1248,15 +1254,25 @@ class OhBehaveWindow(QMainWindow):
             self.cam_res_combo.setEnabled(not recording)
             self.cam_fps_combo.setEnabled(not recording)
             rec_w, rec_h = self.cfg.cam_res
+            model_tag = f"[{model}]  " if model else ""
+            fps_tag = f"{eff_fps:g} fps"
             if err:
-                self.cam_status_label.setText(f"Error: {err}")
+                self.cam_status_label.setText(f"{model_tag}Error: {err}")
                 self.cam_status_label.setStyleSheet(
                     "background-color: #3d1420; color: #fda4af; border: 1px solid #8f2d47; "
                     "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
                 )
+            elif stalled and previewing:
+                self.cam_status_label.setText(
+                    f"{model_tag}⚠ No frames (stalled)  ·  try lower FPS (e.g. 30)"
+                )
+                self.cam_status_label.setStyleSheet(
+                    "background-color: #3b2a06; color: #ffd166; border: 1px solid #996600; "
+                    "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
+                )
             elif recording and previewing:
                 self.cam_status_label.setText(
-                    f"● REC + Preview  ·  {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps (H.264)"
+                    f"{model_tag}● REC + Preview  ·  {rec_w}x{rec_h} @ {fps_tag} (H.264)"
                 )
                 self.cam_status_label.setStyleSheet(
                     "background-color: #451020; color: #fb7185; border: 1px solid #ef476f; "
@@ -1264,7 +1280,7 @@ class OhBehaveWindow(QMainWindow):
                 )
             elif recording:
                 self.cam_status_label.setText(
-                    f"● REC  ·  {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps (H.264)"
+                    f"{model_tag}● REC  ·  {rec_w}x{rec_h} @ {fps_tag} (H.264)"
                 )
                 self.cam_status_label.setStyleSheet(
                     "background-color: #451020; color: #fb7185; border: 1px solid #ef476f; "
@@ -1272,8 +1288,8 @@ class OhBehaveWindow(QMainWindow):
                 )
             elif previewing:
                 self.cam_status_label.setText(
-                    f"Previewing ({self.cfg.cam_preview_hz} Hz)  ·  "
-                    f"Target {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps"
+                    f"{model_tag}Previewing ({self.cfg.cam_preview_hz} Hz)  ·  "
+                    f"Target {rec_w}x{rec_h} @ {fps_tag}"
                 )
                 self.cam_status_label.setStyleSheet(
                     "background-color: #092e25; color: #34d399; border: 1px solid #145a47; "
@@ -1282,7 +1298,7 @@ class OhBehaveWindow(QMainWindow):
             else:
                 state_str = "Enabled for runs" if self.cfg.cam_enabled else "Disabled"
                 self.cam_status_label.setText(
-                    f"Idle ({state_str})  ·  {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps"
+                    f"{model_tag}Idle ({state_str})  ·  {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps"
                 )
                 self.cam_status_label.setStyleSheet(
                     "background-color: #162030; color: #93c5fd; border: 1px solid #23344d; "
@@ -1295,7 +1311,9 @@ class OhBehaveWindow(QMainWindow):
                 seq, frame = frame_pkt
                 self._last_cam_seq = seq
                 h, w = frame.shape
-                img = QImage(frame.data, w, h, w, QImage.Format.Format_Grayscale8)
+                img = QImage(
+                    frame.data, w, h, int(frame.strides[0]), QImage.Format.Format_Grayscale8
+                )
                 pixmap = QPixmap.fromImage(img)
                 zoom_pct = self.cam_zoom_combo.currentData()
                 if zoom_pct is None:

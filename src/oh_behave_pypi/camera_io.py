@@ -8,10 +8,11 @@ import numpy as np
 from oh_behave_pypi.config import ExperimentConfig
 
 try:
-    from picamera2 import Picamera2
+    from picamera2 import MappedArray, Picamera2
     from picamera2.encoders import H264Encoder
     from picamera2.outputs import FileOutput
 except ImportError as exc:  # pragma: no cover
+    MappedArray = None
     Picamera2 = None
     H264Encoder = None
     FileOutput = None
@@ -21,7 +22,12 @@ else:
 
 
 class CameraController:
-    """Manages Pi Camera dual-stream capture (hardware H.264 recording + YUV420 lores preview)."""
+    """Manages Pi Camera dual-stream capture (H.264 recording + YUV420 lores preview).
+
+    Preview frames are copied inside picamera2's non-blocking ``post_callback``
+    (throttled to ``cfg.cam_preview_hz``) so the UI and control threads never
+    block or deadlock on synchronous ``capture_array()`` calls.
+    """
 
     def __init__(self, cfg: ExperimentConfig) -> None:
         self.cfg = cfg
@@ -34,6 +40,8 @@ class CameraController:
         self._rec_start_boottime_ns: int | None = None
         self._lores_size: tuple[int, int] = cfg.cam_lores_res
         self._configured_stream: tuple[tuple[int, int], tuple[int, int], int] | None = None
+        self._camera_model: str = ""
+        self._effective_fps: float = float(cfg.cam_fps)
 
         self._is_previewing: bool = False
         self._is_recording: bool = False
@@ -42,10 +50,9 @@ class CameraController:
 
         self._latest_frame: np.ndarray | None = None
         self._frame_seq: int = 0
-
-        self._stop_event = threading.Event()
-        self._grab_thread = threading.Thread(target=self._grab_loop, daemon=True)
-        self._grab_thread.start()
+        self._last_grab_monotonic: float = 0.0
+        self._last_frame_monotonic: float = 0.0
+        self._preview_active_since: float = 0.0
 
     @staticmethod
     def is_library_available() -> bool:
@@ -76,17 +83,29 @@ class CameraController:
                     self._start_preview_locked()
 
     def set_preview_tab_visible(self, visible: bool) -> None:
+        now = time.monotonic()
         with self._lock:
             self._preview_tab_visible = visible
+            if visible:
+                self._preview_active_since = now
 
     def get_status(self) -> dict[str, object]:
+        now = time.monotonic()
         with self._lock:
+            stalled = False
+            if self._is_previewing and self._preview_tab_visible:
+                ref_t = max(self._last_frame_monotonic, self._preview_active_since)
+                if ref_t > 0.0 and (now - ref_t) > 3.0:
+                    stalled = True
             return {
                 "previewing": self._is_previewing,
                 "recording": self._is_recording,
                 "last_error": self._last_error,
                 "frame_seq": self._frame_seq,
                 "lores_size": self._lores_size,
+                "model": self._camera_model,
+                "effective_fps": self._effective_fps,
+                "stalled": stalled,
             }
 
     def get_latest_frame(self, last_seq: int = -1) -> tuple[int, np.ndarray] | None:
@@ -99,6 +118,53 @@ class CameraController:
         with self._lock:
             self._last_error = msg
 
+    def _on_request_completed(self, request) -> None:
+        """Non-blocking picamera2 post_callback invoked on picamera2's completion thread."""
+        now = time.monotonic()
+        with self._lock:
+            if not (self._is_previewing and self._preview_tab_visible):
+                return
+            hz = max(1, int(self.cfg.cam_preview_hz))
+            if (now - self._last_grab_monotonic) < (1.0 / float(hz)):
+                return
+            w, h = self._lores_size
+
+        frame = None
+        try:
+            if MappedArray is not None:
+                with MappedArray(request, "lores") as m:
+                    raw = m.array
+                    if raw.ndim >= 2 and raw.shape[0] >= h and raw.shape[1] >= w:
+                        frame = np.ascontiguousarray(raw[:h, :w], dtype=np.uint8)
+            else:
+                raw = request.make_array("lores")
+                if raw.ndim >= 2 and raw.shape[0] >= h and raw.shape[1] >= w:
+                    frame = np.ascontiguousarray(raw[:h, :w], dtype=np.uint8)
+        except Exception as exc:
+            self._set_error(str(exc))
+            return
+
+        if frame is not None:
+            with self._lock:
+                self._latest_frame = frame
+                self._frame_seq += 1
+                self._last_grab_monotonic = now
+                self._last_frame_monotonic = now
+
+    def _clamp_fps_for_camera(self, picam, requested_fps: float) -> float:
+        fps = max(1.0, float(requested_fps))
+        try:
+            limits = picam.camera_controls.get("FrameDurationLimits")
+            if limits and len(limits) >= 2:
+                min_us, max_us = limits[0], limits[1]
+                if min_us and min_us > 0:
+                    fps = min(fps, 1_000_000.0 / float(min_us))
+                if max_us and max_us > 0:
+                    fps = max(fps, 1_000_000.0 / float(max_us))
+        except Exception:
+            pass
+        return fps
+
     def _ensure_started_locked(self) -> bool:
         if not self.is_library_available():
             self._set_error(f"picamera2 unavailable: {_PICAMERA2_IMPORT_ERROR}")
@@ -110,16 +176,35 @@ class CameraController:
         try:
             if self._picam2 is None:
                 self._picam2 = Picamera2()
+
+            model = ""
+            try:
+                props = getattr(self._picam2, "camera_properties", None) or {}
+                model = str(props.get("Model", ""))
+            except Exception:
+                pass
+
+            eff_fps = self._clamp_fps_for_camera(self._picam2, float(self.cfg.cam_fps))
             video_cfg = self._picam2.create_video_configuration(
                 main={"size": self.cfg.cam_res, "format": "YUV420"},
                 lores={"size": self.cfg.cam_lores_res, "format": "YUV420"},
-                controls={"FrameRate": float(self.cfg.cam_fps)},
+                controls={"FrameRate": eff_fps},
+                buffer_count=4,
             )
             self._picam2.configure(video_cfg)
             actual_cfg = self._picam2.camera_configuration()
             if actual_cfg and actual_cfg.get("lores"):
                 with self._lock:
                     self._lores_size = tuple(actual_cfg["lores"]["size"])
+
+            with self._lock:
+                self._camera_model = model
+                self._effective_fps = eff_fps
+                self._last_grab_monotonic = 0.0
+                self._last_frame_monotonic = 0.0
+                self._preview_active_since = time.monotonic()
+
+            self._picam2.post_callback = self._on_request_completed
             self._picam2.start()
             self._configured_stream = (
                 self.cfg.cam_res,
@@ -139,6 +224,10 @@ class CameraController:
         self._configured_stream = None
         if picam is not None:
             try:
+                picam.post_callback = None
+            except Exception:
+                pass
+            try:
                 if getattr(picam, "started", False):
                     picam.stop()
             except Exception:
@@ -149,12 +238,15 @@ class CameraController:
                 pass
 
     def _start_preview_locked(self) -> tuple[bool, str]:
+        now = time.monotonic()
+        with self._lock:
+            self._preview_active_since = now
+            self._last_frame_monotonic = 0.0
+            self._is_previewing = True
         if not self._ensure_started_locked():
             with self._lock:
                 self._is_previewing = False
             return False, str(self.get_status()["last_error"])
-        with self._lock:
-            self._is_previewing = True
         return True, ""
 
     def start_preview(self) -> tuple[bool, str]:
@@ -182,7 +274,7 @@ class CameraController:
                 video_path.parent.mkdir(parents=True, exist_ok=True)
                 encoder = H264Encoder(
                     bitrate=self.cfg.cam_bitrate,
-                    framerate=float(self.cfg.cam_fps),
+                    framerate=float(self._effective_fps),
                 )
                 output = FileOutput(str(video_path), pts=str(pts_path))
                 self._rec_start_boottime_ns = time.clock_gettime_ns(
@@ -243,38 +335,6 @@ class CameraController:
             if not keep_open:
                 self._close_camera_locked()
 
-    def _grab_loop(self) -> None:
-        while not self._stop_event.is_set():
-            with self._lock:
-                should_grab = self._is_previewing and self._preview_tab_visible
-                hz = max(1, self.cfg.cam_preview_hz)
-
-            if not should_grab:
-                time.sleep(0.05)
-                continue
-
-            frame = None
-            with self._hw_lock:
-                picam = self._picam2
-                if picam is not None and getattr(picam, "started", False):
-                    try:
-                        raw = picam.capture_array("lores")
-                        w, h = self._lores_size
-                        if raw.ndim >= 2 and raw.shape[0] >= h and raw.shape[1] >= w:
-                            frame = np.ascontiguousarray(raw[:h, :w])
-                    except Exception as exc:
-                        self._set_error(str(exc))
-
-            if frame is not None:
-                with self._lock:
-                    self._latest_frame = frame
-                    self._frame_seq += 1
-
-            time.sleep(1.0 / float(hz))
-
     def shutdown(self) -> None:
-        self._stop_event.set()
-        if self._grab_thread.is_alive():
-            self._grab_thread.join(timeout=1.0)
         self.stop_recording()
         self.stop_preview()
