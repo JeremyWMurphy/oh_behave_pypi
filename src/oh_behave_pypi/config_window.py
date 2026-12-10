@@ -38,7 +38,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from oh_behave_pypi.config import ExperimentConfig, TeensyParams
+from oh_behave_pypi.config import (
+    ExperimentConfig,
+    TeensyParams,
+    load_config_file,
+    save_config_file,
+)
 from oh_behave_pypi.preview import (
     WAVE_TYPE_NAMES,
     config_from_dict,
@@ -306,11 +311,13 @@ class ConfigWindow(QMainWindow):
         bar.setContentsMargins(0, 4, 0, 0)
         bar.setSpacing(8)
 
-        load_btn = QPushButton("Load JSON...")
+        load_btn = QPushButton("Load Config...")
+        load_btn.setToolTip("Load a .json or .toml configuration file")
         load_btn.clicked.connect(self._load_json)
         bar.addWidget(load_btn)
 
-        save_btn = QPushButton("Save JSON...")
+        save_btn = QPushButton("Save Config...")
+        save_btn.setToolTip("Save current configuration as .json or .toml")
         save_btn.clicked.connect(self._save_json)
         bar.addWidget(save_btn)
 
@@ -737,6 +744,77 @@ class ConfigWindow(QMainWindow):
         )
 
         layout.addWidget(dac_grp)
+
+        cam_grp = QGroupBox("Pi Camera Recording && Preview")
+        cam_form = QFormLayout(cam_grp)
+
+        self.cam_enabled_chk = QCheckBox("Record video during runs (cam_enabled)")
+        self.cam_enabled_chk.stateChanged.connect(self._schedule_preview)
+        cam_form.addRow("", self.cam_enabled_chk)
+
+        self.cam_fps_spin = QSpinBox()
+        self.cam_fps_spin.setRange(1, 240)
+        self.cam_fps_spin.setSuffix(" fps")
+        self.cam_fps_spin.setToolTip("config.cam_fps: Camera recording frame rate")
+        self.cam_fps_spin.valueChanged.connect(self._schedule_preview)
+        cam_form.addRow("Frame Rate (cam_fps):", self.cam_fps_spin)
+
+        cam_res_row = QWidget()
+        cam_res_lay = QHBoxLayout(cam_res_row)
+        cam_res_lay.setContentsMargins(0, 0, 0, 0)
+        cam_res_lay.setSpacing(6)
+        self.cam_res_w_spin = QSpinBox()
+        self.cam_res_w_spin.setRange(64, 4096)
+        self.cam_res_w_spin.setSingleStep(16)
+        self.cam_res_w_spin.setToolTip("config.cam_res[0]: Recording width (px)")
+        self.cam_res_w_spin.valueChanged.connect(self._schedule_preview)
+        self.cam_res_h_spin = QSpinBox()
+        self.cam_res_h_spin.setRange(64, 4096)
+        self.cam_res_h_spin.setSingleStep(16)
+        self.cam_res_h_spin.setToolTip("config.cam_res[1]: Recording height (px)")
+        self.cam_res_h_spin.valueChanged.connect(self._schedule_preview)
+        cam_res_lay.addWidget(self.cam_res_w_spin, 1)
+        cam_res_lay.addWidget(QLabel("×"))
+        cam_res_lay.addWidget(self.cam_res_h_spin, 1)
+        cam_res_lay.addWidget(QLabel("px"))
+        cam_form.addRow("Record Size (cam_res):", cam_res_row)
+
+        lores_row = QWidget()
+        lores_lay = QHBoxLayout(lores_row)
+        lores_lay.setContentsMargins(0, 0, 0, 0)
+        lores_lay.setSpacing(6)
+        self.cam_lores_w_spin = QSpinBox()
+        self.cam_lores_w_spin.setRange(32, 4096)
+        self.cam_lores_w_spin.setSingleStep(16)
+        self.cam_lores_w_spin.setToolTip("config.cam_lores_res[0]: Preview width (px)")
+        self.cam_lores_w_spin.valueChanged.connect(self._schedule_preview)
+        self.cam_lores_h_spin = QSpinBox()
+        self.cam_lores_h_spin.setRange(32, 4096)
+        self.cam_lores_h_spin.setSingleStep(16)
+        self.cam_lores_h_spin.setToolTip("config.cam_lores_res[1]: Preview height (px)")
+        self.cam_lores_h_spin.valueChanged.connect(self._schedule_preview)
+        lores_lay.addWidget(self.cam_lores_w_spin, 1)
+        lores_lay.addWidget(QLabel("×"))
+        lores_lay.addWidget(self.cam_lores_h_spin, 1)
+        lores_lay.addWidget(QLabel("px"))
+        cam_form.addRow("Preview Size (cam_lores_res):", lores_row)
+
+        self.cam_preview_hz_spin = QSpinBox()
+        self.cam_preview_hz_spin.setRange(1, 120)
+        self.cam_preview_hz_spin.setSuffix(" Hz")
+        self.cam_preview_hz_spin.setToolTip("config.cam_preview_hz: GUI preview polling rate (Hz)")
+        self.cam_preview_hz_spin.valueChanged.connect(self._schedule_preview)
+        cam_form.addRow("Preview Rate (cam_preview_hz):", self.cam_preview_hz_spin)
+
+        self.cam_bitrate_spin = QSpinBox()
+        self.cam_bitrate_spin.setRange(100_000, 50_000_000)
+        self.cam_bitrate_spin.setSingleStep(500_000)
+        self.cam_bitrate_spin.setSuffix(" bps")
+        self.cam_bitrate_spin.setToolTip("config.cam_bitrate: H.264 hardware encoder bitrate")
+        self.cam_bitrate_spin.valueChanged.connect(self._schedule_preview)
+        cam_form.addRow("H.264 Bitrate (cam_bitrate):", self.cam_bitrate_spin)
+
+        layout.addWidget(cam_grp)
         layout.addStretch(1)
         return self._wrap_scroll(page)
 
@@ -1121,6 +1199,16 @@ class ConfigWindow(QMainWindow):
             self.fa_to_min_spin.setValue(float(cfg.fa_timeout_len[0]))
             self.fa_to_max_spin.setValue(float(cfg.fa_timeout_len[1]))
 
+            # Pi Camera
+            self.cam_enabled_chk.setChecked(bool(cfg.cam_enabled))
+            self.cam_fps_spin.setValue(int(cfg.cam_fps))
+            self.cam_res_w_spin.setValue(int(cfg.cam_res[0]))
+            self.cam_res_h_spin.setValue(int(cfg.cam_res[1]))
+            self.cam_lores_w_spin.setValue(int(cfg.cam_lores_res[0]))
+            self.cam_lores_h_spin.setValue(int(cfg.cam_lores_res[1]))
+            self.cam_preview_hz_spin.setValue(int(cfg.cam_preview_hz))
+            self.cam_bitrate_spin.setValue(int(cfg.cam_bitrate))
+
             # TeensyParams
             self.tp_enforce_early_chk.setChecked(bool(cfg.tp.enforceEarlyLick))
             self.tp_lick_max_spin.setValue(int(cfg.tp.lickMax))
@@ -1272,6 +1360,15 @@ class ConfigWindow(QMainWindow):
                 float(self.fa_to_min_spin.value()),
                 float(self.fa_to_max_spin.value()),
             ),
+            cam_enabled=bool(self.cam_enabled_chk.isChecked()),
+            cam_fps=int(self.cam_fps_spin.value()),
+            cam_res=(int(self.cam_res_w_spin.value()), int(self.cam_res_h_spin.value())),
+            cam_lores_res=(
+                int(self.cam_lores_w_spin.value()),
+                int(self.cam_lores_h_spin.value()),
+            ),
+            cam_preview_hz=int(self.cam_preview_hz_spin.value()),
+            cam_bitrate=int(self.cam_bitrate_spin.value()),
             tp=tp,
         )
         return cfg, parse_errors
@@ -1740,21 +1837,27 @@ class ConfigWindow(QMainWindow):
                 self, "Invalid Input", "Fix input errors before saving:\n" + "\n".join(errs)
             )
             return
-        path, _ = QFileDialog.getSaveFileName(
+        path, selected_filter = QFileDialog.getSaveFileName(
             self,
             "Save Experiment Config",
             str(Path.home() / "oh_behave_config.json"),
-            "JSON Files (*.json);;All Files (*)",
+            "JSON Config (*.json);;TOML Config (*.toml);;All Files (*)",
         )
         if not path:
             return
+        save_path = Path(path)
+        if not save_path.suffix:
+            save_path = save_path.with_suffix(".toml" if "TOML" in selected_filter else ".json")
         try:
-            with open(path, "w", encoding="utf-8") as fh:
-                json.dump(config_to_dict(cfg), fh, indent=2)
-        except OSError as exc:
+            if save_path.suffix.lower() == ".toml":
+                save_config_file(cfg, save_path)
+            else:
+                with open(save_path, "w", encoding="utf-8") as fh:
+                    json.dump(config_to_dict(cfg), fh, indent=2)
+        except Exception as exc:
             QMessageBox.critical(self, "Save Failed", str(exc))
             return
-        self.current_config_path = Path(path)
+        self.current_config_path = save_path
         self._baseline_snapshot = config_to_dict(cfg)
         self._refresh_source_label(cfg)
 
@@ -1763,18 +1866,22 @@ class ConfigWindow(QMainWindow):
             self,
             "Load Experiment Config",
             str(Path.home()),
-            "JSON Files (*.json);;All Files (*)",
+            "Config Files (*.json *.toml);;JSON Files (*.json);;TOML Files (*.toml);;All Files (*)",
         )
         if not path:
             return
+        cfg_path = Path(path)
         try:
-            with open(path, "r", encoding="utf-8") as fh:
-                raw = json.load(fh)
-            cfg = config_from_dict(raw)
+            if cfg_path.suffix.lower() == ".toml":
+                cfg = load_config_file(cfg_path)
+            else:
+                with open(cfg_path, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                cfg = config_from_dict(raw)
         except Exception as exc:
-            QMessageBox.critical(self, "Load Failed", f"Could not load config JSON:\n{exc}")
+            QMessageBox.critical(self, "Load Failed", f"Could not load config file:\n{exc}")
             return
-        self.current_config_path = Path(path)
+        self.current_config_path = cfg_path
         self._baseline_snapshot = config_to_dict(cfg)
         self.load_from_config(cfg)
 
@@ -1809,6 +1916,13 @@ class ConfigWindow(QMainWindow):
         if cfg.iti_len[0] > cfg.iti_len[1]:
             QMessageBox.warning(
                 self, "Invalid Parameters", "ITI min cannot exceed ITI max."
+            )
+            return None
+        if cfg.cam_lores_res[0] > cfg.cam_res[0] or cfg.cam_lores_res[1] > cfg.cam_res[1]:
+            QMessageBox.warning(
+                self,
+                "Invalid Parameters",
+                "Camera preview resolution (cam_lores_res) cannot exceed recording resolution (cam_res).",
             )
             return None
         return cfg

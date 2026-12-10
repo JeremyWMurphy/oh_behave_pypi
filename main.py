@@ -1,4 +1,5 @@
 import sys
+import os; os.environ.setdefault("NO_AT_BRIDGE", "1")
 from PySide6.QtWidgets import QApplication
 
 from oh_behave_pypi.config import ExperimentConfig, TeensyParams
@@ -14,28 +15,8 @@ warnings.filterwarnings(
 )
 
 def main() -> None:
-    
-    # Override specific experiment parameters:
-    n_trials=300
-    sig_amps=[0.5, 1.0, 2.0, 4.0]
-    prcnt_amps=[ 1.0/len(sig_amps) for x in sig_amps]
-
-    #Override specific hardware/state-machine timing parameters:
-    enforceEarlyLick=0  
-    valveLen=350        
-    respLen=700
-      
-    cfg = ExperimentConfig(
-        #serial_port=serial_port,
-        n_trials=n_trials,
-        sig_amps=sig_amps,
-        prcnt_amps=prcnt_amps,
-        tp =TeensyParams(
-            enforceEarlyLick=enforceEarlyLick,
-            valveLen=valveLen,
-            respLen=respLen,
-        )
-    )
+          
+    cfg = ExperimentConfig()
 
     app = QApplication(sys.argv)
     teensy = TeensyController(cfg)

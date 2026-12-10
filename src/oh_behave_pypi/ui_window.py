@@ -5,8 +5,9 @@ from pathlib import Path
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -18,12 +19,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 import pyqtgraph as pg
 
+from oh_behave_pypi.camera_io import CameraController
 from oh_behave_pypi.config import ExperimentConfig
 from oh_behave_pypi.config_window import ConfigWindow
 from oh_behave_pypi.preview import copy_config_into
@@ -42,25 +45,36 @@ _OUTCOME_SPECS: list[tuple[int, str, str, str]] = [
 
 
 class OhBehaveWindow(QMainWindow):
-    def __init__(self, cfg: ExperimentConfig, teensy: TeensyController) -> None:
+    def __init__(
+        self,
+        cfg: ExperimentConfig,
+        teensy: TeensyController,
+        camera: CameraController | None = None,
+    ) -> None:
         super().__init__()
         self.cfg = cfg
         self.teensy = teensy
-        self.runner = TaskRunner(cfg, teensy)
+        self.camera = camera or CameraController(cfg)
+        self.runner = TaskRunner(cfg, teensy, camera=self.camera)
         self.selected_run_type = 1
         self.config_window: ConfigWindow | None = None
         self._config_source_path: Path | None = None
         self._config_source_baseline = copy.deepcopy(cfg)
+
+        self._base_lores_w: int = cfg.cam_lores_res[0]
+        self._last_trace_seq: int = -1
+        self._was_running: bool = False
+        self._last_title: str = ""
         self._last_highlight: int = -1
+        self._last_cam_seq: int = -1
+        self._last_cam_status: tuple[bool, bool, str, tuple[int, int], int, bool] | None = None
 
         self.setWindowTitle("oh_behave — Teensy 4.1 Behavioral Controller")
-        self.resize(1460, 840)
+        self.resize(1460, 860)
         self.setMinimumSize(1120, 680)
 
         self._apply_dark_theme()
         self._build_ui()
-        self._plot_step = self.cfg.plot_step
-        self._x_disp = self.teensy.x_axis[:: self._plot_step]
         self._populate_ports()
         self._update_config_summary()
 
@@ -80,6 +94,35 @@ class OhBehaveWindow(QMainWindow):
                 color: #e6edf3;
                 font-family: 'Inter', 'SF Pro Display', 'DejaVu Sans', 'Segoe UI', sans-serif;
                 font-size: 12px;
+            }
+            QTabWidget#mainTabs::pane {
+                background-color: #090c10;
+                border: none;
+            }
+            QTabWidget#mainTabs QTabBar {
+                background-color: #0d1118;
+            }
+            QTabWidget#mainTabs QTabBar::tab {
+                background-color: #10151e;
+                color: #94a3b8;
+                padding: 7px 18px;
+                margin-right: 3px;
+                border-top-left-radius: 7px;
+                border-top-right-radius: 7px;
+                border: 1px solid #1e293b;
+                border-bottom: none;
+                font-weight: 600;
+            }
+            QTabWidget#mainTabs QTabBar::tab:hover {
+                color: #e2e8f0;
+                background-color: #161e2b;
+            }
+            QTabWidget#mainTabs QTabBar::tab:selected {
+                background-color: #152233;
+                color: #f8fafc;
+                border-color: #38bdf8;
+                border-bottom: 2px solid #38bdf8;
+                font-weight: 700;
             }
             QFrame#topBar {
                 background-color: #10151e;
@@ -121,10 +164,6 @@ class OhBehaveWindow(QMainWindow):
                 font-size: 11px;
                 font-weight: 600;
             }
-            QLabel#mutedLabel {
-                color: #8b9bb4;
-                font-size: 11px;
-            }
             QLabel#pathLabel {
                 color: #cbd5e1;
                 background-color: #0b0f16;
@@ -165,16 +204,33 @@ class OhBehaveWindow(QMainWindow):
                 font-size: 11px;
                 font-weight: 600;
             }
-            QLabel#kpiValue {
-                color: #f8fafc;
-                font-size: 17px;
-                font-weight: 700;
-            }
             QLabel#kpiLabel {
                 color: #7d8da3;
                 font-size: 10px;
                 font-weight: 600;
                 letter-spacing: 0.5px;
+            }
+            QCheckBox {
+                spacing: 7px;
+                color: #cbd5e1;
+                font-weight: 600;
+            }
+            QCheckBox::indicator {
+                width: 15px;
+                height: 15px;
+                border: 1px solid #475569;
+                border-radius: 4px;
+                background-color: #0b0f16;
+            }
+            QCheckBox::indicator:hover {
+                border-color: #38bdf8;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #38bdf8;
+                border: 3px solid #15384d;
+            }
+            QCheckBox:disabled {
+                color: #475569;
             }
             QPushButton {
                 background-color: #172030;
@@ -317,6 +373,11 @@ class OhBehaveWindow(QMainWindow):
             QLineEdit:focus, QComboBox:focus {
                 border-color: #38bdf8;
             }
+            QLineEdit:disabled, QComboBox:disabled {
+                color: #475569;
+                border-color: #1b2433;
+                background-color: #0d121a;
+            }
             QComboBox::drop-down {
                 border: none;
                 width: 22px;
@@ -360,7 +421,7 @@ class OhBehaveWindow(QMainWindow):
         return lbl
 
     def _build_ui(self) -> None:
-        pg.setConfigOptions(antialias=True)
+        pg.setConfigOptions(antialias=False)
 
         central = QWidget()
         central.setObjectName("workspaceBg")
@@ -373,13 +434,23 @@ class OhBehaveWindow(QMainWindow):
         # ---- TOP HEADER BAR ----
         root.addWidget(self._build_top_bar())
 
-        # ---- MAIN WORKSPACE (3-PANE SPLITTER) ----
-        body = QWidget()
-        body.setObjectName("workspaceBg")
-        body.setAutoFillBackground(True)
-        body_lay = QVBoxLayout(body)
-        body_lay.setContentsMargins(10, 10, 10, 10)
-        body_lay.setSpacing(8)
+        # ---- TABBED WORKSPACE (Data | Camera) ----
+        tabs_wrap = QWidget()
+        tabs_wrap.setObjectName("workspaceBg")
+        tabs_lay = QVBoxLayout(tabs_wrap)
+        tabs_lay.setContentsMargins(10, 8, 10, 10)
+        tabs_lay.setSpacing(0)
+
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("mainTabs")
+        tabs_lay.addWidget(self.tabs, 1)
+
+        # Tab 1: Data
+        data_tab = QWidget()
+        data_tab.setObjectName("workspaceBg")
+        data_lay = QVBoxLayout(data_tab)
+        data_lay.setContentsMargins(0, 8, 0, 0)
+        data_lay.setSpacing(8)
 
         main_splitter = QSplitter(Qt.Horizontal)
         main_splitter.setHandleWidth(6)
@@ -396,8 +467,15 @@ class OhBehaveWindow(QMainWindow):
         main_splitter.setStretchFactor(2, 2)
         main_splitter.setSizes([275, 810, 355])
 
-        body_lay.addWidget(main_splitter, 1)
-        root.addWidget(body, 1)
+        data_lay.addWidget(main_splitter, 1)
+        self.tabs.addTab(data_tab, "Data")
+
+        # Tab 2: Camera
+        cam_tab = self._build_camera_tab()
+        self.cam_tab_index = self.tabs.addTab(cam_tab, "Camera")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+        root.addWidget(tabs_wrap, 1)
 
         self._select_run_type(1)
         self._update_outcome_badges(0)
@@ -487,7 +565,7 @@ class OhBehaveWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
 
-        # 0. Configuration Card (Prominent Entry Point + Loaded JSON Display)
+        # 0. Configuration Card (Prominent Entry Point + Loaded Config Display)
         cfg_card = QFrame()
         cfg_card.setObjectName("configCard")
         cfg_lay = QVBoxLayout(cfg_card)
@@ -518,7 +596,7 @@ class OhBehaveWindow(QMainWindow):
         sess_card = self._make_card()
         sess_lay = QVBoxLayout(sess_card)
         sess_lay.setContentsMargins(12, 12, 12, 12)
-        sess_lay.setSpacing(10)
+        sess_lay.setSpacing(9)
 
         sess_lay.addWidget(self._make_section_title("Session Control"))
 
@@ -554,6 +632,12 @@ class OhBehaveWindow(QMainWindow):
         run_type_box.addWidget(self.live_btn)
         mode_col.addLayout(run_type_box)
         sess_lay.addLayout(mode_col)
+
+        self.save_video_cb = QCheckBox("Record Pi Camera Video")
+        self.save_video_cb.setChecked(self.cfg.cam_enabled)
+        self.save_video_cb.setToolTip("Record hardware H.264 video + timestamps during Detect/Pair runs")
+        self.save_video_cb.toggled.connect(self._on_save_video_toggled)
+        sess_lay.addWidget(self.save_video_cb)
 
         flow_box = QHBoxLayout()
         flow_box.setSpacing(8)
@@ -717,21 +801,25 @@ class OhBehaveWindow(QMainWindow):
             "#fde047",  # Licks (bright yellow dots)
         ]
         self.curves = [
-            self.main_plot.plot(pen=pg.mkPen(trace_colors[0], width=1.6)),
-            self.main_plot.plot(pen=pg.mkPen(trace_colors[1], width=1.6)),
-            self.main_plot.plot(pen=pg.mkPen(trace_colors[2], width=1.6)),
-            self.main_plot.plot(pen=pg.mkPen(trace_colors[3], width=1.6)),
-            self.main_plot.plot(pen=pg.mkPen(trace_colors[4], width=1.6)),
-            self.main_plot.plot(pen=pg.mkPen(trace_colors[5], width=1.6)),
-            self.main_plot.plot(pen=pg.mkPen(trace_colors[6], width=1.6)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[0], width=1.4)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[1], width=1.4)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[2], width=1.4)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[3], width=1.4)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[4], width=1.4)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[5], width=1.4)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[6], width=1.4)),
             self.main_plot.plot(
                 pen=None,
                 symbol="o",
                 symbolSize=5,
-                symbolBrush=trace_colors[7],
+                symbolBrush=pg.mkBrush(trace_colors[7]),
                 symbolPen=None,
             ),
         ]
+        for curve in self.curves:
+            curve.setClipToView(True)
+            curve.setSkipFiniteCheck(True)
+
         trace_lay.addWidget(self.main_plot, 1)
 
         lay.addWidget(trace_card, 1)
@@ -829,7 +917,7 @@ class OhBehaveWindow(QMainWindow):
         self.psych_curve = self.psych_plot.plot(
             [],
             [],
-            pen=pg.mkPen(QColor("#a78bfa"), width=2.4),
+            pen=pg.mkPen(QColor("#a78bfa"), width=2.2),
             symbol="o",
             symbolSize=9,
             symbolBrush=QColor("#38bdf8"),
@@ -843,6 +931,91 @@ class OhBehaveWindow(QMainWindow):
         lay.addWidget(right_split, 1)
         return panel
 
+    def _build_camera_tab(self) -> QWidget:
+        cam_tab = QWidget()
+        cam_tab.setObjectName("workspaceBg")
+        cam_layout = QVBoxLayout(cam_tab)
+        cam_layout.setContentsMargins(0, 8, 0, 0)
+        cam_layout.setSpacing(10)
+
+        # Controls card
+        ctrl_card = self._make_card()
+        cam_controls = QHBoxLayout(ctrl_card)
+        cam_controls.setContentsMargins(14, 10, 14, 10)
+        cam_controls.setSpacing(10)
+
+        self.cam_preview_btn = QPushButton("▶  Start Preview")
+        self.cam_preview_btn.setObjectName("connectBtn")
+        self.cam_preview_btn.setMinimumWidth(140)
+        self.cam_preview_btn.clicked.connect(self._toggle_camera_preview)
+        cam_controls.addWidget(self.cam_preview_btn)
+
+        cam_controls.addWidget(self._make_vsep())
+
+        zoom_lbl = QLabel("Zoom")
+        zoom_lbl.setObjectName("fieldLabel")
+        cam_controls.addWidget(zoom_lbl)
+        self.cam_zoom_combo = QComboBox()
+        for pct in range(25, 201, 25):
+            self.cam_zoom_combo.addItem(f"{pct}%", pct)
+        self.cam_zoom_combo.addItem("Fit", None)
+        self.cam_zoom_combo.setCurrentText("100%")
+        self.cam_zoom_combo.currentIndexChanged.connect(self._on_camera_zoom_changed)
+        cam_controls.addWidget(self.cam_zoom_combo)
+
+        size_lbl = QLabel("Record Size")
+        size_lbl.setObjectName("fieldLabel")
+        cam_controls.addWidget(size_lbl)
+        self.cam_res_combo = QComboBox()
+        for res in (
+            (320, 240),
+            (640, 480),
+            (800, 600),
+            (1024, 768),
+            (1280, 720),
+            (1440, 1080),
+            (1920, 1080),
+        ):
+            self.cam_res_combo.addItem(f"{res[0]}x{res[1]}", res)
+        self.cam_res_combo.currentIndexChanged.connect(self._on_camera_stream_params_changed)
+        cam_controls.addWidget(self.cam_res_combo)
+
+        fps_lbl = QLabel("FPS")
+        fps_lbl.setObjectName("fieldLabel")
+        cam_controls.addWidget(fps_lbl)
+        self.cam_fps_combo = QComboBox()
+        for fps in (15, 30, 45, 60, 90, 120):
+            self.cam_fps_combo.addItem(f"{fps}", fps)
+        self.cam_fps_combo.currentIndexChanged.connect(self._on_camera_stream_params_changed)
+        cam_controls.addWidget(self.cam_fps_combo)
+        self._sync_camera_controls_from_cfg()
+
+        cam_controls.addStretch(1)
+
+        self.cam_status_label = QLabel("Camera idle")
+        self.cam_status_label.setObjectName("pillBadge")
+        cam_controls.addWidget(self.cam_status_label)
+
+        cam_layout.addWidget(ctrl_card)
+
+        # Viewport card
+        view_card = self._make_card()
+        view_lay = QVBoxLayout(view_card)
+        view_lay.setContentsMargins(12, 12, 12, 12)
+
+        self.cam_preview_label = QLabel("Preview stopped — click 'Start Preview' to view camera")
+        self.cam_preview_label.setAlignment(Qt.AlignCenter)
+        self.cam_preview_label.setMinimumSize(1, 1)
+        self.cam_preview_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.cam_preview_label.setStyleSheet(
+            "background-color: #0b0f16; border: 1px solid #1e293b; border-radius: 8px; "
+            "color: #64748b; font-size: 14px;"
+        )
+        view_lay.addWidget(self.cam_preview_label, 1)
+        cam_layout.addWidget(view_card, 1)
+
+        return cam_tab
+
     def _add_kpi_tile(
         self, parent_layout: QHBoxLayout, label: str, initial: str, accent: str
     ) -> QLabel:
@@ -855,7 +1028,6 @@ class OhBehaveWindow(QMainWindow):
         lbl = QLabel(label)
         lbl.setObjectName("kpiLabel")
         val = QLabel(initial)
-        val.setObjectName("kpiValue")
         val.setStyleSheet(f"color: {accent}; font-size: 17px; font-weight: 700;")
 
         tlay.addWidget(lbl)
@@ -888,8 +1060,10 @@ class OhBehaveWindow(QMainWindow):
     def _update_config_summary(self) -> None:
         lo, hi = self.cfg.iti_len
         iti_str = f"{lo:g}s" if lo == hi else f"{lo:g}–{hi:g}s"
+        cam_str = f"Cam {self.cfg.cam_fps}fps" if self.cfg.cam_enabled else "Cam off"
         self.cfg_summary_badge.setText(
-            f"{self.cfg.n_trials} trials  ·  ITI {iti_str}  ·  {self.cfg.teensy_fs // 1000:g} kHz"
+            f"{self.cfg.n_trials} trials  ·  ITI {iti_str}  ·  "
+            f"{self.cfg.teensy_fs / 1000:g} kHz  ·  {cam_str}"
         )
 
     def _update_psych_axes(self) -> None:
@@ -920,6 +1094,9 @@ class OhBehaveWindow(QMainWindow):
                     "font-size: 16px; font-weight: 700; letter-spacing: 1px;"
                 )
 
+    # ------------------------------------------------------------------
+    # Serial & Save Path
+    # ------------------------------------------------------------------
     def _populate_ports(self) -> None:
         current = self.port_combo.currentText()
         self.port_combo.clear()
@@ -939,6 +1116,7 @@ class OhBehaveWindow(QMainWindow):
             self.connect_btn.style().unpolish(self.connect_btn)
             self.connect_btn.style().polish(self.connect_btn)
             self.conn_status_badge.setText("● Disconnected")
+            self.conn_status_badge.setToolTip("")
             self.conn_status_badge.setObjectName("statusDisconnected")
             self.conn_status_badge.style().unpolish(self.conn_status_badge)
             self.conn_status_badge.style().polish(self.conn_status_badge)
@@ -957,7 +1135,7 @@ class OhBehaveWindow(QMainWindow):
             self.connect_btn.setObjectName("disconnectBtn")
             self.connect_btn.style().unpolish(self.connect_btn)
             self.connect_btn.style().polish(self.connect_btn)
-            self.conn_status_badge.setText(f"● Connected")
+            self.conn_status_badge.setText("● Connected")
             self.conn_status_badge.setToolTip(f"Connected to {port} @ {self.cfg.baud_rate} baud")
             self.conn_status_badge.setObjectName("statusConnected")
             self.conn_status_badge.style().unpolish(self.conn_status_badge)
@@ -974,6 +1152,169 @@ class OhBehaveWindow(QMainWindow):
             self.path_label.setText(folder)
             self.path_label.setToolTip(folder)
 
+    # ------------------------------------------------------------------
+    # Camera Controls & Preview
+    # ------------------------------------------------------------------
+    def _sync_camera_controls_from_cfg(self) -> None:
+        self.cam_res_combo.blockSignals(True)
+        res_idx = self.cam_res_combo.findData(self.cfg.cam_res)
+        if res_idx < 0:
+            w, h = self.cfg.cam_res
+            self.cam_res_combo.addItem(f"{w}x{h}", self.cfg.cam_res)
+            res_idx = self.cam_res_combo.count() - 1
+        self.cam_res_combo.setCurrentIndex(res_idx)
+        self.cam_res_combo.blockSignals(False)
+
+        self.cam_fps_combo.blockSignals(True)
+        fps_idx = self.cam_fps_combo.findData(self.cfg.cam_fps)
+        if fps_idx < 0:
+            self.cam_fps_combo.addItem(f"{self.cfg.cam_fps}", self.cfg.cam_fps)
+            fps_idx = self.cam_fps_combo.count() - 1
+        self.cam_fps_combo.setCurrentIndex(fps_idx)
+        self.cam_fps_combo.blockSignals(False)
+
+    def _on_camera_stream_params_changed(self, _index: int) -> None:
+        if self.camera.get_status()["recording"]:
+            self._sync_camera_controls_from_cfg()
+            return
+        new_res = self.cam_res_combo.currentData()
+        new_fps = self.cam_fps_combo.currentData()
+        if not new_res or not new_fps:
+            return
+        w, h = int(new_res[0]), int(new_res[1])
+        lores_w = max(2, (min(self._base_lores_w, w) // 2) * 2)
+        lores_h = max(2, min(h, (int(round(lores_w * h / w)) // 2) * 2))
+
+        self.cfg.cam_res = (w, h)
+        self.cfg.cam_lores_res = (lores_w, lores_h)
+        self.cfg.cam_fps = int(new_fps)
+        self._last_cam_seq = -1
+        self._last_cam_status = None
+        self.camera.apply_config(self.cfg)
+        self._update_config_summary()
+
+    def _on_save_video_toggled(self, checked: bool) -> None:
+        self.cfg.cam_enabled = checked
+        self._last_cam_status = None
+        self._update_config_summary()
+
+    def _on_tab_changed(self, index: int) -> None:
+        is_cam_tab = index == self.cam_tab_index
+        self.camera.set_preview_tab_visible(is_cam_tab)
+        if is_cam_tab:
+            self._last_cam_seq = -1
+
+    def _on_camera_zoom_changed(self, _index: int) -> None:
+        self._last_cam_seq = -1
+        self._refresh_camera_tab()
+
+    def _toggle_camera_preview(self) -> None:
+        status = self.camera.get_status()
+        if status["previewing"]:
+            self.camera.stop_preview()
+            self.cam_preview_btn.setText("▶  Start Preview")
+            self.cam_preview_label.setPixmap(QPixmap())
+            self.cam_preview_label.setText(
+                "Preview stopped — click 'Start Preview' to view camera"
+            )
+        else:
+            ok, err = self.camera.start_preview()
+            if not ok:
+                QMessageBox.warning(
+                    self, "Camera Preview Error", f"Could not start camera preview:\n{err}"
+                )
+                return
+            self.cam_preview_btn.setText("■  Stop Preview")
+            self.cam_preview_label.setText("Waiting for frames...")
+        self._last_cam_status = None
+
+    def _refresh_camera_tab(self) -> None:
+        status = self.camera.get_status()
+        previewing = bool(status["previewing"])
+        recording = bool(status["recording"])
+        err = str(status["last_error"])
+        status_key = (
+            previewing,
+            recording,
+            err,
+            self.cfg.cam_res,
+            self.cfg.cam_fps,
+            self.cfg.cam_enabled,
+        )
+
+        if status_key != self._last_cam_status:
+            self._last_cam_status = status_key
+            self.cam_preview_btn.setText("■  Stop Preview" if previewing else "▶  Start Preview")
+            self.cam_res_combo.setEnabled(not recording)
+            self.cam_fps_combo.setEnabled(not recording)
+            rec_w, rec_h = self.cfg.cam_res
+            if err:
+                self.cam_status_label.setText(f"Error: {err}")
+                self.cam_status_label.setStyleSheet(
+                    "background-color: #3d1420; color: #fda4af; border: 1px solid #8f2d47; "
+                    "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+                )
+            elif recording and previewing:
+                self.cam_status_label.setText(
+                    f"● REC + Preview  ·  {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps (H.264)"
+                )
+                self.cam_status_label.setStyleSheet(
+                    "background-color: #451020; color: #fb7185; border: 1px solid #ef476f; "
+                    "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
+                )
+            elif recording:
+                self.cam_status_label.setText(
+                    f"● REC  ·  {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps (H.264)"
+                )
+                self.cam_status_label.setStyleSheet(
+                    "background-color: #451020; color: #fb7185; border: 1px solid #ef476f; "
+                    "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 700;"
+                )
+            elif previewing:
+                self.cam_status_label.setText(
+                    f"Previewing ({self.cfg.cam_preview_hz} Hz)  ·  "
+                    f"Target {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps"
+                )
+                self.cam_status_label.setStyleSheet(
+                    "background-color: #092e25; color: #34d399; border: 1px solid #145a47; "
+                    "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+                )
+            else:
+                state_str = "Enabled for runs" if self.cfg.cam_enabled else "Disabled"
+                self.cam_status_label.setText(
+                    f"Idle ({state_str})  ·  {rec_w}x{rec_h} @ {self.cfg.cam_fps} fps"
+                )
+                self.cam_status_label.setStyleSheet(
+                    "background-color: #162030; color: #93c5fd; border: 1px solid #23344d; "
+                    "border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600;"
+                )
+
+        if self.tabs.currentIndex() == self.cam_tab_index and previewing:
+            frame_pkt = self.camera.get_latest_frame(self._last_cam_seq)
+            if frame_pkt is not None:
+                seq, frame = frame_pkt
+                self._last_cam_seq = seq
+                h, w = frame.shape
+                img = QImage(frame.data, w, h, w, QImage.Format.Format_Grayscale8)
+                pixmap = QPixmap.fromImage(img)
+                zoom_pct = self.cam_zoom_combo.currentData()
+                if zoom_pct is None:
+                    target_sz = self.cam_preview_label.contentsRect().size()
+                    if target_sz.width() > 10 and target_sz.height() > 10:
+                        pixmap = pixmap.scaled(
+                            target_sz, Qt.KeepAspectRatio, Qt.FastTransformation
+                        )
+                elif zoom_pct != 100:
+                    target_w = max(1, (w * int(zoom_pct)) // 100)
+                    target_h = max(1, (h * int(zoom_pct)) // 100)
+                    pixmap = pixmap.scaled(
+                        target_w, target_h, Qt.KeepAspectRatio, Qt.FastTransformation
+                    )
+                self.cam_preview_label.setPixmap(pixmap)
+
+    # ------------------------------------------------------------------
+    # Run Lifecycle & Config Window Integration
+    # ------------------------------------------------------------------
     def _select_run_type(self, run_type: int) -> None:
         self.selected_run_type = run_type
         for btn, code in (
@@ -987,7 +1328,9 @@ class OhBehaveWindow(QMainWindow):
         self.runner.set_idle_title_for_mode(run_type)
 
     def start_run(self) -> None:
+        self.cfg.cam_enabled = self.save_video_cb.isChecked()
         self.teensy.clear_traces()
+        self._last_trace_seq = -1
         if not self.teensy.is_connected:
             QMessageBox.warning(self, "Not Connected", "Connect to the Teensy serial port first.")
             return
@@ -997,11 +1340,16 @@ class OhBehaveWindow(QMainWindow):
         self.pair_btn.setEnabled(False)
         self.live_btn.setEnabled(False)
         self.config_btn.setEnabled(False)
+        self.save_video_cb.setEnabled(False)
+        if self.cfg.cam_enabled and self.selected_run_type != 4:
+            self.cam_res_combo.setEnabled(False)
+            self.cam_fps_combo.setEnabled(False)
         self.runner.start(
             run_type=self.selected_run_type,
             base_save_dir=self.path_label.text(),
             run_id_prefix=self.id_edit.text(),
             get_notes_text=self.notes_edit.toPlainText,
+            config_path=str(self._config_source_path) if self._config_source_path else "",
         )
 
     def stop_run(self) -> None:
@@ -1015,6 +1363,10 @@ class OhBehaveWindow(QMainWindow):
         self.pair_btn.setEnabled(True)
         self.live_btn.setEnabled(True)
         self.config_btn.setEnabled(True)
+        self.save_video_cb.setEnabled(True)
+        if not self.camera.get_status()["recording"]:
+            self.cam_res_combo.setEnabled(True)
+            self.cam_fps_combo.setEnabled(True)
 
     def open_config_window(self) -> None:
         if self.config_window is None:
@@ -1038,11 +1390,9 @@ class OhBehaveWindow(QMainWindow):
             )
             return
 
-        prev_fs = self.cfg.teensy_fs
-        prev_disp = self.cfg.n_sec_disp
         prev_baud = self.cfg.baud_rate
-
         copy_config_into(self.cfg, new_cfg)
+        self._base_lores_w = self.cfg.cam_lores_res[0]
 
         if self.config_window is not None:
             text, tip, kind = self.config_window.config_source_label(new_cfg)
@@ -1051,19 +1401,23 @@ class OhBehaveWindow(QMainWindow):
                 self._config_source_baseline = copy.deepcopy(new_cfg)
             self._set_config_file_badge(text, tip, kind)
 
-        if self.cfg.teensy_fs != prev_fs or self.cfg.n_sec_disp != prev_disp:
-            self.teensy.update_display_config()
+        self.save_video_cb.blockSignals(True)
+        self.save_video_cb.setChecked(self.cfg.cam_enabled)
+        self.save_video_cb.blockSignals(False)
 
-        self._plot_step = self.cfg.plot_step
-        self._x_disp = self.teensy.x_axis[:: self._plot_step]
+        self.teensy.apply_config(self.cfg, sync_teensy=self.teensy.is_connected)
+        self.runner.apply_config(self.cfg)
+        self.camera.apply_config(self.cfg)
+        self._sync_camera_controls_from_cfg()
+
+        self._last_trace_seq = -1
+        self._last_cam_seq = -1
+        self._last_cam_status = None
         self.main_plot.setXRange(0, self.cfg.n_sec_disp, padding=0)
         self._update_psych_axes()
         self._update_config_summary()
 
-        self.runner.apply_config(self.cfg)
-
         if self.teensy.is_connected:
-            self.teensy.sync_parameters()
             if self.cfg.baud_rate != prev_baud:
                 QMessageBox.information(
                     self,
@@ -1075,19 +1429,35 @@ class OhBehaveWindow(QMainWindow):
 
     def _refresh_ui(self) -> None:
         state = self.runner.snapshot_ui_state()
+        is_running = state["is_running"]
 
-        if state["is_running"]:
-            snapshots = self.teensy.get_trace_snapshots()
-            for idx, curve in enumerate(self.curves):
-                curve.setData(self._x_disp, snapshots[idx][:: self._plot_step], connect="finite")
+        if is_running:
+            self._was_running = True
+            display_data = self.teensy.get_display_traces(self._last_trace_seq)
+            if display_data is not None:
+                seq, x_lines, y_lines, x_licks, y_licks = display_data
+                self._last_trace_seq = seq
+                if x_lines.size > 0:
+                    for idx in range(7):
+                        self.curves[idx].setData(x_lines, y_lines[idx])
+                    self.curves[7].setData(x_licks, y_licks)
+                else:
+                    for curve in self.curves:
+                        curve.setData([], [])
         else:
-            for curve in self.curves:
-                curve.setData([], [])
+            if self._was_running:
+                self._was_running = False
+                self._last_trace_seq = -1
+                for curve in self.curves:
+                    curve.setData([], [])
+            if self.end_btn.isEnabled():
+                self._set_idle_buttons()
 
-        if not state["is_running"] and self.end_btn.isEnabled():
-            self._set_idle_buttons()
+        title_text = state["title_text"]
+        if title_text != self._last_title:
+            self._last_title = title_text
+            self.trace_title_label.setText(title_text)
 
-        self.trace_title_label.setText(state["title_text"])
         self._update_outcome_badges(state["highlight"])
 
         if state["perf_dirty"]:
@@ -1121,10 +1491,13 @@ class OhBehaveWindow(QMainWindow):
 
             self.psych_curve.setData([0.0] + list(self.cfg.sig_amps), [fa_rate] + hit_rates)
 
+        self._refresh_camera_tab()
+
     def closeEvent(self, event) -> None:
         if self.config_window is not None:
             self.config_window.close()
         self.ui_timer.stop()
         self.runner.stop()
+        self.camera.shutdown()
         self.teensy.shutdown()
         event.accept()

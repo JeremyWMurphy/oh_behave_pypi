@@ -220,6 +220,13 @@ def validate_config(cfg: ExperimentConfig) -> list[str]:
     if cfg.piezo_chan == cfg.opto_chan:
         warnings.append(f"piezo_chan and opto_chan are both set to channel {cfg.piezo_chan}.")
 
+    if cfg.cam_lores_res[0] > cfg.cam_res[0] or cfg.cam_lores_res[1] > cfg.cam_res[1]:
+        warnings.append(
+            f"cam_lores_res {cfg.cam_lores_res} exceeds cam_res {cfg.cam_res}."
+        )
+    if cfg.cam_fps <= 0 or cfg.cam_preview_hz <= 0 or cfg.cam_bitrate <= 0:
+        warnings.append("Camera FPS, preview Hz, and bitrate must be positive.")
+
     return warnings
 
 
@@ -336,6 +343,8 @@ def config_to_dict(cfg: ExperimentConfig) -> dict[str, Any]:
         "iti_len",
         "error_timeout_len",
         "fa_timeout_len",
+        "cam_res",
+        "cam_lores_res",
     ):
         data[key] = list(data[key])
     return data
@@ -360,6 +369,7 @@ def config_from_dict(data: dict[str, Any]) -> ExperimentConfig:
         "error_timeout_len",
         "fa_timeout_len",
     }
+    int_pair_fields = {"cam_res", "cam_lores_res"}
     cfg_kwargs: dict[str, Any] = {"tp": tp}
     for k, default_v in asdict(base).items():
         if k == "tp":
@@ -375,6 +385,8 @@ def config_from_dict(data: dict[str, Any]) -> ExperimentConfig:
                 cfg_kwargs[k] = float(val)
         elif k in tuple_fields:
             cfg_kwargs[k] = (float(val[0]), float(val[1]))
+        elif k in int_pair_fields:
+            cfg_kwargs[k] = (int(val[0]), int(val[1]))
         elif k in ("sig_amps", "prcnt_amps"):
             cfg_kwargs[k] = [float(x) for x in val]
         elif k == "opto_times":
@@ -432,6 +444,13 @@ def copy_config_into(target: ExperimentConfig, source: ExperimentConfig) -> None
 
     target.error_timeout_len = tuple(source.error_timeout_len)
     target.fa_timeout_len = tuple(source.fa_timeout_len)
+
+    target.cam_enabled = source.cam_enabled
+    target.cam_fps = source.cam_fps
+    target.cam_res = (int(source.cam_res[0]), int(source.cam_res[1]))
+    target.cam_lores_res = (int(source.cam_lores_res[0]), int(source.cam_lores_res[1]))
+    target.cam_preview_hz = source.cam_preview_hz
+    target.cam_bitrate = source.cam_bitrate
 
     target.tp.enforceEarlyLick = source.tp.enforceEarlyLick
     target.tp.lickMax = source.tp.lickMax

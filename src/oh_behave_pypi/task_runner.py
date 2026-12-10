@@ -7,20 +7,28 @@ import threading
 import time
 import numpy as np
 
+from oh_behave_pypi.camera_io import CameraController
 from oh_behave_pypi.config import (
     ExperimentConfig,
     build_trial_pool,
     format_config_lines,
     has_n_repeats,
     map_jm,
+    save_config_file,
 )
 from oh_behave_pypi.teensy_io import TeensyController
 
 
 class TaskRunner:
-    def __init__(self, cfg: ExperimentConfig, teensy: TeensyController) -> None:
+    def __init__(
+        self,
+        cfg: ExperimentConfig,
+        teensy: TeensyController,
+        camera: CameraController | None = None,
+    ) -> None:
         self.cfg = cfg
         self.teensy = teensy
+        self.camera = camera
         self.lock = threading.Lock()
 
         self.abort_event = threading.Event()
@@ -32,6 +40,15 @@ class TaskRunner:
         self.n_resp_types: list[int] = [0, 0, 0, 0]
         self.p_hit_counts = np.zeros((2, len(cfg.sig_amps)), dtype=np.float64)
         self.perf_dirty: bool = True
+
+    def apply_config(self, cfg: ExperimentConfig) -> None:
+        if self.is_running:
+            return
+        with self.lock:
+            self.cfg = cfg
+            self.n_resp_types = [0, 0, 0, 0]
+            self.p_hit_counts = np.zeros((2, len(cfg.sig_amps)), dtype=np.float64)
+            self.perf_dirty = True
 
     def set_idle_title_for_mode(self, run_type: int) -> None:
         if self.is_running:
@@ -50,6 +67,7 @@ class TaskRunner:
         base_save_dir: str,
         run_id_prefix: str,
         get_notes_text,
+        config_path: str = "",
     ) -> None:
         if self.is_running:
             return
@@ -57,7 +75,7 @@ class TaskRunner:
         self.is_running = True
         self.thread = threading.Thread(
             target=self._run_loop,
-            args=(run_type, base_save_dir, run_id_prefix, get_notes_text),
+            args=(run_type, base_save_dir, run_id_prefix, get_notes_text, config_path),
             daemon=True,
         )
         self.thread.start()
@@ -67,6 +85,8 @@ class TaskRunner:
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=1.5)
         self.teensy.stop_stream_logging()
+        if self.camera is not None:
+            self.camera.stop_recording()
         with self.lock:
             self.is_running = False
             self.active_outcome_highlight = 0
@@ -87,15 +107,6 @@ class TaskRunner:
         with self.lock:
             self.perf_dirty = False
 
-    def apply_config(self, cfg: ExperimentConfig) -> None:
-        """Update config reference and reset psychometric array shape when idle."""
-        with self.lock:
-            self.cfg = cfg
-            if not self.is_running:
-                self.n_resp_types = [0, 0, 0, 0]
-                self.p_hit_counts = np.zeros((2, len(cfg.sig_amps)), dtype=np.float64)
-                self.perf_dirty = True
-
     def _sleep_interruptible(self, seconds: float) -> None:
         end_t = time.perf_counter() + seconds
         while time.perf_counter() < end_t:
@@ -109,6 +120,7 @@ class TaskRunner:
         base_save_dir: str,
         run_id_prefix: str,
         get_notes_text,
+        config_path: str = "",
     ) -> None:
         try:
             self.teensy.send("<S,1>")
@@ -128,11 +140,15 @@ class TaskRunner:
             run_id = f"{prefix}_{stamp}"
             save_dir = Path(base_save_dir) / run_id
             save_dir.mkdir(parents=True, exist_ok=True)
+            save_config_file(self.cfg, save_dir / "config.toml")
 
             stream_fh = open(save_dir / "data_stream.bin", "wb")
+            sync_fh = open(save_dir / "teensy_sync.csv", "wb")
             notes_fh = open(save_dir / "data_notes.csv", "w", encoding="utf-8")
 
             notes_fh.write(run_id)
+            if config_path:
+                notes_fh.write(f"\nconfig_file: {config_path}")
             for line in format_config_lines(self.cfg):
                 notes_fh.write(line)
             notes_fh.flush()
@@ -159,7 +175,19 @@ class TaskRunner:
                 self.p_hit_counts = np.zeros((2, len(self.cfg.sig_amps)), dtype=np.float64)
                 self.perf_dirty = True
 
-            self.teensy.start_stream_logging(stream_fh)
+            if self.cfg.cam_enabled and self.camera is not None:
+                cam_ok, cam_err = self.camera.start_recording(
+                    save_dir / "video.h264",
+                    save_dir / "video_pts.txt",
+                    sync_path=save_dir / "video_sync.csv",
+                )
+                if cam_ok:
+                    notes_fh.write("\ncamera_recording: started (video.h264)")
+                else:
+                    notes_fh.write(f"\ncamera_recording: failed ({cam_err})")
+                notes_fh.flush()
+
+            self.teensy.start_stream_logging(stream_fh, sync_fh)
             self.teensy.send("<S,7>")
             time.sleep(self.cfg.tp.trigLen / 1000.0)
 
@@ -314,6 +342,8 @@ class TaskRunner:
             notes_fh.close()
         finally:
             self.teensy.stop_stream_logging()
+            if self.camera is not None:
+                self.camera.stop_recording()
             with self.lock:
                 self.is_running = False
                 self.active_outcome_highlight = 0
