@@ -1,29 +1,44 @@
 from __future__ import annotations
 
+import copy
+from pathlib import Path
 import time
 
-from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QGridLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QTabWidget,
+    QSizePolicy,
+    QSplitter,
     QTextEdit,
+    QVBoxLayout,
     QWidget,
 )
 import pyqtgraph as pg
 
 from oh_behave_pypi.config import ExperimentConfig
+from oh_behave_pypi.config_window import ConfigWindow
+from oh_behave_pypi.preview import copy_config_into
 from oh_behave_pypi.task_runner import TaskRunner
 from oh_behave_pypi.teensy_io import TeensyController
+
+
+_OUTCOME_SPECS: list[tuple[int, str, str, str]] = [
+    # (code, short_label, active_bg, active_fg_border)
+    (1, "HIT", "#083d2e", "#06d6a0"),
+    (2, "MISS", "#3b2e07", "#ffd166"),
+    (3, "CW", "#093247", "#38bdf8"),
+    (4, "FA", "#451020", "#ef476f"),
+    (5, "EL", "#42210b", "#fb923c"),
+]
 
 
 class OhBehaveWindow(QMainWindow):
@@ -33,15 +48,21 @@ class OhBehaveWindow(QMainWindow):
         self.teensy = teensy
         self.runner = TaskRunner(cfg, teensy)
         self.selected_run_type = 1
+        self.config_window: ConfigWindow | None = None
+        self._config_source_path: Path | None = None
+        self._config_source_baseline = copy.deepcopy(cfg)
+        self._last_highlight: int = -1
 
         self.setWindowTitle("oh_behave — Teensy 4.1 Behavioral Controller")
-        self.resize(1380, 780)
+        self.resize(1460, 840)
+        self.setMinimumSize(1120, 680)
 
         self._apply_dark_theme()
         self._build_ui()
         self._plot_step = self.cfg.plot_step
         self._x_disp = self.teensy.x_axis[:: self._plot_step]
         self._populate_ports()
+        self._update_config_summary()
 
         self.ui_timer = QTimer(self)
         self.ui_timer.setInterval(33)
@@ -51,167 +72,616 @@ class OhBehaveWindow(QMainWindow):
     def _apply_dark_theme(self) -> None:
         self.setStyleSheet(
             """
-            QMainWindow, QWidget {
-                background-color: #000000;
-                color: #FFFFFF;
-                font-family: 'DejaVu Sans', 'Segoe UI', sans-serif;
+            QMainWindow, QWidget#workspaceBg, QSplitter {
+                background-color: #090c10;
+            }
+            QWidget {
+                background-color: transparent;
+                color: #e6edf3;
+                font-family: 'Inter', 'SF Pro Display', 'DejaVu Sans', 'Segoe UI', sans-serif;
                 font-size: 12px;
             }
-            QPushButton {
-                background-color: #111111;
-                color: #FFFFFF;
-                border: 1px solid #444444;
+            QFrame#topBar {
+                background-color: #10151e;
+                border-bottom: 1px solid #1e293b;
+            }
+            QFrame#card {
+                background-color: #10151e;
+                border: 1px solid #1e293b;
+                border-radius: 10px;
+            }
+            QFrame#configCard {
+                background-color: #101926;
+                border: 1px solid #1e425e;
+                border-radius: 10px;
+            }
+            QFrame#kpiTile {
+                background-color: #151c28;
+                border: 1px solid #243044;
+                border-radius: 8px;
+            }
+            QLabel#appTitle {
+                color: #f8fafc;
+                font-size: 16px;
+                font-weight: 700;
+                letter-spacing: 0.4px;
+            }
+            QLabel#appSub {
+                color: #7d8da3;
+                font-size: 11px;
+            }
+            QLabel#sectionTitle {
+                color: #7dd3fc;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.8px;
+            }
+            QLabel#fieldLabel {
+                color: #94a3b8;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QLabel#mutedLabel {
+                color: #8b9bb4;
+                font-size: 11px;
+            }
+            QLabel#pathLabel {
+                color: #cbd5e1;
+                background-color: #0b0f16;
+                border: 1px solid #1e293b;
+                border-radius: 6px;
                 padding: 5px 10px;
-                border-radius: 3px;
+                font-size: 12px;
+            }
+            QLabel#plotHeaderTitle {
+                color: #f1f5f9;
+                font-size: 14px;
+                font-weight: 700;
+            }
+            QLabel#pillBadge {
+                background-color: #162030;
+                color: #93c5fd;
+                border: 1px solid #23344d;
+                border-radius: 10px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QLabel#statusDisconnected {
+                background-color: #21151a;
+                color: #fda4af;
+                border: 1px solid #4c1d2a;
+                border-radius: 10px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QLabel#statusConnected {
+                background-color: #092e25;
+                color: #34d399;
+                border: 1px solid #145a47;
+                border-radius: 10px;
+                padding: 3px 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            QLabel#kpiValue {
+                color: #f8fafc;
+                font-size: 17px;
+                font-weight: 700;
+            }
+            QLabel#kpiLabel {
+                color: #7d8da3;
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 0.5px;
+            }
+            QPushButton {
+                background-color: #172030;
+                color: #e2e8f0;
+                border: 1px solid #2a374c;
+                padding: 6px 12px;
+                border-radius: 6px;
+                font-weight: 600;
             }
             QPushButton:hover {
-                background-color: #222222;
-                border-color: #75f5f3;
+                background-color: #1f2b3f;
+                border-color: #38bdf8;
+                color: #ffffff;
+            }
+            QPushButton:pressed {
+                background-color: #131b29;
             }
             QPushButton:disabled {
-                color: #666666;
-                border-color: #222222;
+                background-color: #10151e;
+                color: #475569;
+                border-color: #1b2433;
+            }
+            QPushButton#connectBtn {
+                background-color: #123347;
+                border-color: #276e96;
+                color: #e0f2fe;
+            }
+            QPushButton#connectBtn:hover {
+                background-color: #18445e;
+                border-color: #38bdf8;
+            }
+            QPushButton#disconnectBtn {
+                background-color: #3d1822;
+                border-color: #8f2d47;
+                color: #fecdd3;
+            }
+            QPushButton#disconnectBtn:hover {
+                background-color: #521f2d;
+                border-color: #fb7185;
+            }
+            QPushButton#configBtn {
+                background-color: #0e4a69;
+                border: 1.5px solid #38bdf8;
+                color: #f0f9ff;
+                font-size: 13px;
+                font-weight: 700;
+                padding: 10px 14px;
+                border-radius: 7px;
+            }
+            QPushButton#configBtn:hover {
+                background-color: #14638c;
+                border-color: #7dd3fc;
+                color: #ffffff;
+            }
+            QPushButton#configBtn:disabled {
+                background-color: #111b24;
+                border-color: #1f3344;
+                color: #4f677a;
+            }
+            QPushButton#beginBtn {
+                background-color: #0b5d47;
+                border: 1px solid #10b981;
+                color: #ecfdf5;
+                font-size: 13px;
+                font-weight: 700;
+                padding: 9px 14px;
+            }
+            QPushButton#beginBtn:hover {
+                background-color: #0e7559;
+                border-color: #34d399;
+            }
+            QPushButton#beginBtn:disabled {
+                background-color: #101d1b;
+                border-color: #1c312d;
+                color: #47665e;
+            }
+            QPushButton#endBtn {
+                background-color: #6b1d2e;
+                border: 1px solid #f43f5e;
+                color: #fff1f2;
+                font-size: 13px;
+                font-weight: 700;
+                padding: 9px 14px;
+            }
+            QPushButton#endBtn:hover {
+                background-color: #882339;
+                border-color: #fb7185;
+            }
+            QPushButton#endBtn:disabled {
+                background-color: #17141a;
+                border-color: #28212b;
+                color: #564a54;
+            }
+            QPushButton#rewardBtn {
+                background-color: #1a2d42;
+                border-color: #3b82f6;
+                color: #dbeafe;
+                padding: 7px 12px;
+            }
+            QPushButton#rewardBtn:hover {
+                background-color: #223b57;
+                border-color: #60a5fa;
+            }
+            QPushButton#quitBtn {
+                background-color: #1c1922;
+                border-color: #3b2d3c;
+                color: #cbd5e1;
+            }
+            QPushButton#quitBtn:hover {
+                background-color: #451520;
+                border-color: #ef476f;
+                color: #ffe4e6;
+            }
+            QPushButton#modeBtn {
+                background-color: #131a26;
+                border: 1px solid #243044;
+                color: #94a3b8;
+                padding: 6px 8px;
+                border-radius: 6px;
+            }
+            QPushButton#modeBtn:hover {
+                background-color: #1a2434;
+                color: #e2e8f0;
+            }
+            QPushButton#modeBtnActive {
+                background-color: #15384d;
+                border: 1px solid #38bdf8;
+                color: #e0f2fe;
+                font-weight: 700;
+                padding: 6px 8px;
+                border-radius: 6px;
             }
             QLineEdit, QComboBox {
-                background-color: #0d0d0d;
-                color: #FFFFFF;
-                border: 1px solid #444444;
-                padding: 4px 6px;
+                background-color: #0b0f16;
+                color: #f1f5f9;
+                border: 1px solid #243044;
+                border-radius: 6px;
+                padding: 5px 8px;
+            }
+            QLineEdit:focus, QComboBox:focus {
+                border-color: #38bdf8;
+            }
+            QComboBox::drop-down {
+                border: none;
+                width: 22px;
+            }
+            QComboBox QAbstractItemView {
+                background-color: #10151e;
+                color: #f1f5f9;
+                border: 1px solid #334155;
+                selection-background-color: #1d4e68;
             }
             QTextEdit {
-                background-color: #050505;
-                color: #00FF00;
-                border: 1px solid #333333;
-                font-family: monospace;
+                background-color: #0b0f16;
+                color: #d1fae5;
+                border: 1px solid #243044;
+                border-radius: 6px;
+                padding: 6px;
+                font-family: 'JetBrains Mono', 'Menlo', 'DejaVu Sans Mono', monospace;
+                font-size: 11.5px;
             }
-            QTabWidget::pane {
-                border: 1px solid #333333;
+            QTextEdit:focus {
+                border-color: #38bdf8;
             }
-            QTabBar::tab {
-                background: #111111;
-                color: #CCCCCC;
-                padding: 6px 14px;
+            QSplitter::handle {
+                background-color: #141b26;
+                border-radius: 2px;
             }
-            QTabBar::tab:selected {
-                background: #222222;
-                color: #FFFFFF;
+            QSplitter::handle:hover {
+                background-color: #38bdf8;
             }
             """
         )
 
+    def _make_card(self) -> QFrame:
+        card = QFrame()
+        card.setObjectName("card")
+        return card
+
+    def _make_section_title(self, text: str) -> QLabel:
+        lbl = QLabel(text.upper())
+        lbl.setObjectName("sectionTitle")
+        return lbl
+
     def _build_ui(self) -> None:
-        tabs = QTabWidget()
-        self.setCentralWidget(tabs)
+        pg.setConfigOptions(antialias=True)
 
-        data_tab = QWidget()
-        tabs.addTab(data_tab, "Data")
+        central = QWidget()
+        central.setObjectName("workspaceBg")
+        central.setAutoFillBackground(True)
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        grid = QGridLayout(data_tab)
-        grid.setSpacing(6)
+        # ---- TOP HEADER BAR ----
+        root.addWidget(self._build_top_bar())
 
-        conn_box = QHBoxLayout()
-        conn_box.addWidget(QLabel("Port:"))
+        # ---- MAIN WORKSPACE (3-PANE SPLITTER) ----
+        body = QWidget()
+        body.setObjectName("workspaceBg")
+        body.setAutoFillBackground(True)
+        body_lay = QVBoxLayout(body)
+        body_lay.setContentsMargins(10, 10, 10, 10)
+        body_lay.setSpacing(8)
+
+        main_splitter = QSplitter(Qt.Horizontal)
+        main_splitter.setHandleWidth(6)
+
+        left_sidebar = self._build_left_sidebar()
+        center_panel = self._build_center_panel()
+        right_sidebar = self._build_right_sidebar()
+
+        main_splitter.addWidget(left_sidebar)
+        main_splitter.addWidget(center_panel)
+        main_splitter.addWidget(right_sidebar)
+        main_splitter.setStretchFactor(0, 0)
+        main_splitter.setStretchFactor(1, 5)
+        main_splitter.setStretchFactor(2, 2)
+        main_splitter.setSizes([275, 810, 355])
+
+        body_lay.addWidget(main_splitter, 1)
+        root.addWidget(body, 1)
+
+        self._select_run_type(1)
+        self._update_outcome_badges(0)
+
+    def _build_top_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("topBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(14, 9, 14, 9)
+        lay.setSpacing(10)
+
+        # Brand block
+        brand_box = QVBoxLayout()
+        brand_box.setSpacing(0)
+        title = QLabel("oh_behave")
+        title.setObjectName("appTitle")
+        sub = QLabel("Teensy 4.1 Behavioral Controller")
+        sub.setObjectName("appSub")
+        brand_box.addWidget(title)
+        brand_box.addWidget(sub)
+        lay.addLayout(brand_box)
+
+        lay.addWidget(self._make_vsep())
+
+        # Serial connection controls
+        self.conn_status_badge = QLabel("● Disconnected")
+        self.conn_status_badge.setObjectName("statusDisconnected")
+        lay.addWidget(self.conn_status_badge)
+
+        port_lbl = QLabel("Port")
+        port_lbl.setObjectName("fieldLabel")
+        lay.addWidget(port_lbl)
+
         self.port_combo = QComboBox()
-        self.port_combo.setMinimumWidth(120)
-        conn_box.addWidget(self.port_combo)
+        self.port_combo.setMinimumWidth(145)
+        self.port_combo.setMaximumWidth(210)
+        lay.addWidget(self.port_combo)
 
         refresh_btn = QPushButton("↻")
-        refresh_btn.setMaximumWidth(30)
+        refresh_btn.setFixedWidth(32)
+        refresh_btn.setToolTip("Refresh serial ports")
         refresh_btn.clicked.connect(self._populate_ports)
-        conn_box.addWidget(refresh_btn)
+        lay.addWidget(refresh_btn)
 
         self.connect_btn = QPushButton("Connect")
+        self.connect_btn.setObjectName("connectBtn")
+        self.connect_btn.setMinimumWidth(92)
         self.connect_btn.clicked.connect(self.toggle_serial)
-        conn_box.addWidget(self.connect_btn)
-        grid.addLayout(conn_box, 0, 0, 1, 4)
+        lay.addWidget(self.connect_btn)
 
-        id_box = QHBoxLayout()
-        id_box.addWidget(QLabel("Run ID:"))
-        self.id_edit = QLineEdit("NA")
-        id_box.addWidget(self.id_edit)
-        grid.addLayout(id_box, 1, 0, 1, 4)
+        lay.addWidget(self._make_vsep())
 
-        path_btn = QPushButton("Set Path")
+        # Save directory controls
+        path_btn = QPushButton("Save Folder...")
         path_btn.clicked.connect(self._choose_save_path)
-        grid.addWidget(path_btn, 0, 4, 1, 1)
+        lay.addWidget(path_btn)
 
-        self.path_label = QLabel(str(Path.home() / "Desktop"))
-        self.path_label.setStyleSheet("font-size: 14px; color: #FFFFFF;")
-        grid.addWidget(self.path_label, 0, 5, 1, 15)
+        default_path = str(Path.home() / "Desktop")
+        self.path_label = QLabel(default_path)
+        self.path_label.setObjectName("pathLabel")
+        self.path_label.setToolTip(default_path)
+        self.path_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        lay.addWidget(self.path_label, 1)
 
-        outcome_box = QHBoxLayout()
-        self.outcome_labels: dict[int, QLabel] = {}
-        outcome_specs = [(1, "Hit"), (2, "Miss"), (3, "CW"), (4, "FA"), (5, "EL")]
-        for idx, (code, name) in enumerate(outcome_specs):
-            lbl = QLabel(name)
-            lbl.setAlignment(Qt.AlignCenter)
-            lbl.setStyleSheet("font-size: 26px; font-weight: bold; color: #808080;")
-            self.outcome_labels[code] = lbl
-            outcome_box.addWidget(lbl)
-            if idx < len(outcome_specs) - 1:
-                sep = QLabel("|")
-                sep.setAlignment(Qt.AlignCenter)
-                sep.setStyleSheet("font-size: 26px; color: #FFFFFF;")
-                outcome_box.addWidget(sep)
-        grid.addLayout(outcome_box, 1, 5, 1, 10)
+        quit_btn = QPushButton("Quit")
+        quit_btn.setObjectName("quitBtn")
+        quit_btn.setMinimumWidth(68)
+        quit_btn.clicked.connect(self.close)
+        lay.addWidget(quit_btn)
+
+        return bar
+
+    @staticmethod
+    def _make_vsep() -> QFrame:
+        sep = QFrame()
+        sep.setFrameShape(QFrame.VLine)
+        sep.setStyleSheet("color: #1e293b;")
+        sep.setFixedHeight(26)
+        return sep
+
+    def _build_left_sidebar(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("workspaceBg")
+        panel.setMinimumWidth(250)
+        panel.setMaximumWidth(360)
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        # 0. Configuration Card (Prominent Entry Point + Loaded JSON Display)
+        cfg_card = QFrame()
+        cfg_card.setObjectName("configCard")
+        cfg_lay = QVBoxLayout(cfg_card)
+        cfg_lay.setContentsMargins(12, 11, 12, 11)
+        cfg_lay.setSpacing(8)
+
+        cfg_lay.addWidget(self._make_section_title("Configuration"))
+
+        self.config_btn = QPushButton("⚙   Configure Experiment...")
+        self.config_btn.setObjectName("configBtn")
+        self.config_btn.setToolTip("Open Experiment Configuration & Preview GUI")
+        self.config_btn.clicked.connect(self.open_config_window)
+        cfg_lay.addWidget(self.config_btn)
+
+        self.config_file_label = QLabel("Default parameters loaded")
+        self.config_file_label.setWordWrap(True)
+        self.config_file_label.setAlignment(Qt.AlignCenter)
+        self._set_config_file_badge(
+            "Default parameters loaded",
+            "Using default experiment parameters",
+            "default",
+        )
+        cfg_lay.addWidget(self.config_file_label)
+
+        lay.addWidget(cfg_card)
+
+        # 1. Session Control Card
+        sess_card = self._make_card()
+        sess_lay = QVBoxLayout(sess_card)
+        sess_lay.setContentsMargins(12, 12, 12, 12)
+        sess_lay.setSpacing(10)
+
+        sess_lay.addWidget(self._make_section_title("Session Control"))
+
+        id_col = QVBoxLayout()
+        id_col.setSpacing(4)
+        id_lbl = QLabel("Run ID Prefix")
+        id_lbl.setObjectName("fieldLabel")
+        self.id_edit = QLineEdit("NA")
+        self.id_edit.setPlaceholderText("e.g. M01_session1")
+        id_col.addWidget(id_lbl)
+        id_col.addWidget(self.id_edit)
+        sess_lay.addLayout(id_col)
+
+        mode_col = QVBoxLayout()
+        mode_col.setSpacing(4)
+        mode_lbl = QLabel("Run Type")
+        mode_lbl.setObjectName("fieldLabel")
+        mode_col.addWidget(mode_lbl)
 
         run_type_box = QHBoxLayout()
-        run_type_box.addWidget(QLabel("Run Type:"))
+        run_type_box.setSpacing(6)
         self.detect_btn = QPushButton("Detect")
         self.pair_btn = QPushButton("Pair")
         self.live_btn = QPushButton("Live")
+        self.detect_btn.setToolTip("Go/No-Go Detection task (reward on Hits)")
+        self.pair_btn.setToolTip("Pairing/Shaping task (reward on all Go trials)")
+        self.live_btn.setToolTip("Live telemetry streaming only (does not save to disk)")
         self.detect_btn.clicked.connect(lambda: self._select_run_type(1))
         self.pair_btn.clicked.connect(lambda: self._select_run_type(2))
         self.live_btn.clicked.connect(lambda: self._select_run_type(4))
         run_type_box.addWidget(self.detect_btn)
         run_type_box.addWidget(self.pair_btn)
         run_type_box.addWidget(self.live_btn)
-        grid.addLayout(run_type_box, 2, 0, 1, 4)
-        self._select_run_type(1)
+        mode_col.addLayout(run_type_box)
+        sess_lay.addLayout(mode_col)
 
         flow_box = QHBoxLayout()
-        self.begin_btn = QPushButton("Begin")
-        self.end_btn = QPushButton("End")
+        flow_box.setSpacing(8)
+        self.begin_btn = QPushButton("▶  Begin")
+        self.begin_btn.setObjectName("beginBtn")
+        self.end_btn = QPushButton("■  End")
+        self.end_btn.setObjectName("endBtn")
         self.end_btn.setEnabled(False)
         self.begin_btn.clicked.connect(self.start_run)
         self.end_btn.clicked.connect(self.stop_run)
-        flow_box.addWidget(self.begin_btn)
-        flow_box.addWidget(self.end_btn)
-        grid.addLayout(flow_box, 3, 0, 1, 4)
+        flow_box.addWidget(self.begin_btn, 1)
+        flow_box.addWidget(self.end_btn, 1)
+        sess_lay.addLayout(flow_box)
 
-        self.notes_edit = QTextEdit()
-        self.notes_edit.setPlainText("Notes Here ...")
-        grid.addWidget(self.notes_edit, 4, 0, 4, 4)
+        lay.addWidget(sess_card)
 
-        grid.addWidget(QLabel("Reward Port:"), 8, 0, 1, 2)
-        rew_btn = QPushButton("Give Reward")
+        # 2. Manual Hardware Controls Card
+        hw_card = self._make_card()
+        hw_lay = QVBoxLayout(hw_card)
+        hw_lay.setContentsMargins(12, 12, 12, 12)
+        hw_lay.setSpacing(8)
+
+        hw_lay.addWidget(self._make_section_title("Manual Controls"))
+
+        rew_btn = QPushButton("💧  Give Reward Pulse")
+        rew_btn.setObjectName("rewardBtn")
+        rew_btn.setToolTip("Trigger timed reward delivery (<S,8>)")
         rew_btn.clicked.connect(lambda: self.teensy.send("<S,8>"))
-        grid.addWidget(rew_btn, 8, 2, 1, 2)
+        hw_lay.addWidget(rew_btn)
 
-        grid.addWidget(QLabel("Valve 1:"), 9, 0, 1, 2)
+        v1_row = QHBoxLayout()
+        v1_row.setSpacing(6)
+        v1_lbl = QLabel("Valve 1 (Reward)")
+        v1_lbl.setObjectName("fieldLabel")
         v1_open = QPushButton("Open")
         v1_close = QPushButton("Close")
         v1_open.clicked.connect(lambda: self.teensy.send("<S,5>"))
         v1_close.clicked.connect(lambda: self.teensy.send("<S,6>"))
-        grid.addWidget(v1_open, 9, 2, 1, 1)
-        grid.addWidget(v1_close, 9, 3, 1, 1)
+        v1_row.addWidget(v1_lbl, 1)
+        v1_row.addWidget(v1_open)
+        v1_row.addWidget(v1_close)
+        hw_lay.addLayout(v1_row)
 
-        grid.addWidget(QLabel("Valve 2:"), 10, 0, 1, 2)
+        v2_row = QHBoxLayout()
+        v2_row.setSpacing(6)
+        v2_lbl = QLabel("Valve 2 (Vacuum)")
+        v2_lbl.setObjectName("fieldLabel")
         v2_open = QPushButton("Open")
         v2_close = QPushButton("Close")
         v2_open.clicked.connect(lambda: self.teensy.send("<S,13>"))
         v2_close.clicked.connect(lambda: self.teensy.send("<S,14>"))
-        grid.addWidget(v2_open, 10, 2, 1, 1)
-        grid.addWidget(v2_close, 10, 3, 1, 1)
+        v2_row.addWidget(v2_lbl, 1)
+        v2_row.addWidget(v2_open)
+        v2_row.addWidget(v2_close)
+        hw_lay.addLayout(v2_row)
 
-        pg.setConfigOptions(antialias=False)
+        lay.addWidget(hw_card)
+
+        # 3. Session Notes Card
+        notes_card = self._make_card()
+        notes_lay = QVBoxLayout(notes_card)
+        notes_lay.setContentsMargins(12, 12, 12, 12)
+        notes_lay.setSpacing(6)
+
+        notes_lay.addWidget(self._make_section_title("Session Notes"))
+        self.notes_edit = QTextEdit()
+        self.notes_edit.setPlaceholderText("Notes saved to data_notes.csv when the run finishes...")
+        notes_lay.addWidget(self.notes_edit, 1)
+
+        lay.addWidget(notes_card, 1)
+        return panel
+
+    def _build_center_panel(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("workspaceBg")
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        # Outcome Status Strip Card
+        outcome_card = self._make_card()
+        outcome_lay = QHBoxLayout(outcome_card)
+        outcome_lay.setContentsMargins(12, 10, 12, 10)
+        outcome_lay.setSpacing(8)
+
+        self.outcome_labels: dict[int, QLabel] = {}
+        for code, name, _, _ in _OUTCOME_SPECS:
+            lbl = QLabel(name)
+            lbl.setAlignment(Qt.AlignCenter)
+            lbl.setMinimumHeight(38)
+            self.outcome_labels[code] = lbl
+            outcome_lay.addWidget(lbl, 1)
+
+        lay.addWidget(outcome_card)
+
+        # Live Telemetry Plot Card
+        trace_card = self._make_card()
+        trace_lay = QVBoxLayout(trace_card)
+        trace_lay.setContentsMargins(12, 10, 12, 10)
+        trace_lay.setSpacing(6)
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        self.trace_title_label = QLabel("Waiting to start")
+        self.trace_title_label.setObjectName("plotHeaderTitle")
+        hdr.addWidget(self.trace_title_label, 1)
+
+        self.cfg_summary_badge = QLabel("")
+        self.cfg_summary_badge.setObjectName("pillBadge")
+        hdr.addWidget(self.cfg_summary_badge)
+        trace_lay.addLayout(hdr)
+
         self.main_plot = pg.PlotWidget()
-        self.main_plot.setBackground("#000000")
-        self.main_plot.setTitle("Waiting to start", color="#FFFFFF", size="14pt")
-        self.main_plot.setYRange(-1, 15, padding=0)
+        self.main_plot.setBackground("#0b0f16")
+        self.main_plot.showGrid(x=True, y=True, alpha=0.14)
+        self.main_plot.setYRange(-0.8, 16.0, padding=0)
         self.main_plot.setXRange(0, self.cfg.n_sec_disp, padding=0)
-        self.main_plot.setLabel("bottom", "SECS")
-        self.main_plot.getAxis("left").setTicks(
+        self.main_plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.main_plot.setLabel("bottom", "Time (s)", color="#94a3b8")
+        self.main_plot.getAxis("bottom").setTextPen("#94a3b8")
+        self.main_plot.getAxis("bottom").setPen("#243044")
+
+        left_axis = self.main_plot.getAxis("left")
+        left_axis.setWidth(98)
+        left_axis.setTextPen("#cbd5e1")
+        left_axis.setPen("#243044")
+        left_axis.setStyle(autoReduceTextSpace=False, tickTextOffset=8)
+        left_axis.setTicks(
             [
                 [
                     (0, "Bar Code"),
@@ -221,81 +691,234 @@ class OhBehaveWindow(QMainWindow):
                     (9, "Wheel"),
                     (11, "Opto"),
                     (13, "Piezo"),
-                    (14, "Licks"),
+                    (15, "Licks"),
                 ]
             ]
         )
 
-        palette = ["#75f5f3", "#75f5a7", "#f49234", "#5af434", "#f674e6", "#e8f028"]
+        # Subtle baseline reference lines for each trace lane
+        for y_base in (0, 3, 5, 7, 9, 11, 13):
+            self.main_plot.addItem(
+                pg.InfiniteLine(
+                    pos=y_base,
+                    angle=0,
+                    pen=pg.mkPen(255, 255, 255, 22, width=1, style=Qt.DotLine),
+                )
+            )
+
+        trace_colors = [
+            "#c084fc",  # Bar Code (lavender)
+            "#38bdf8",  # Frames (sky)
+            "#34d399",  # Reward Valve (emerald)
+            "#fb923c",  # Remove Valve (orange)
+            "#a3e635",  # Wheel (lime)
+            "#f472b6",  # Opto (pink)
+            "#2dd4bf",  # Piezo (teal)
+            "#fde047",  # Licks (bright yellow dots)
+        ]
         self.curves = [
-            self.main_plot.plot(pen=pg.mkPen(palette[4], width=1.2)),
-            self.main_plot.plot(pen=pg.mkPen(palette[0], width=1.2)),
-            self.main_plot.plot(pen=pg.mkPen(palette[1], width=1.2)),
-            self.main_plot.plot(pen=pg.mkPen(palette[2], width=1.2)),
-            self.main_plot.plot(pen=pg.mkPen(palette[3], width=1.2)),
-            self.main_plot.plot(pen=pg.mkPen(palette[4], width=1.2)),
-            self.main_plot.plot(pen=pg.mkPen(palette[1], width=1.2)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[0], width=1.6)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[1], width=1.6)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[2], width=1.6)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[3], width=1.6)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[4], width=1.6)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[5], width=1.6)),
+            self.main_plot.plot(pen=pg.mkPen(trace_colors[6], width=1.6)),
             self.main_plot.plot(
                 pen=None,
                 symbol="o",
-                symbolSize=4,
-                symbolBrush=palette[5],
+                symbolSize=5,
+                symbolBrush=trace_colors[7],
                 symbolPen=None,
             ),
         ]
-        grid.addWidget(self.main_plot, 2, 4, 9, 11)
+        trace_lay.addWidget(self.main_plot, 1)
+
+        lay.addWidget(trace_card, 1)
+        return panel
+
+    def _build_right_sidebar(self) -> QWidget:
+        panel = QWidget()
+        panel.setObjectName("workspaceBg")
+        panel.setMinimumWidth(290)
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+
+        # Quick KPI Summary Strip
+        kpi_row = QHBoxLayout()
+        kpi_row.setSpacing(8)
+        self.kpi_trials_val = self._add_kpi_tile(kpi_row, "TRIALS", "0", "#f8fafc")
+        self.kpi_hit_val = self._add_kpi_tile(kpi_row, "HIT RATE", "—", "#06d6a0")
+        self.kpi_fa_val = self._add_kpi_tile(kpi_row, "FA RATE", "—", "#ef476f")
+        lay.addLayout(kpi_row)
+
+        # Vertical splitter for Performance & Psychometric cards
+        right_split = QSplitter(Qt.Vertical)
+        right_split.setHandleWidth(6)
+
+        # Performance Card
+        perf_card = self._make_card()
+        perf_lay = QVBoxLayout(perf_card)
+        perf_lay.setContentsMargins(12, 10, 12, 10)
+        perf_lay.setSpacing(6)
+        perf_lay.addWidget(self._make_section_title("Performance Breakdown"))
 
         self.perf_plot = pg.PlotWidget()
-        self.perf_plot.setBackground("#000000")
-        self.perf_plot.setTitle("Performance", color="#FFFFFF", size="12pt")
+        self.perf_plot.setBackground("#0b0f16")
+        self.perf_plot.showGrid(x=True, y=False, alpha=0.16)
         self.perf_plot.setYRange(0.3, 4.7, padding=0)
         self.perf_plot.setXRange(0, 10, padding=0)
-        self.perf_plot.getAxis("left").setTicks(
-            [[(1, "Hits"), (2, "Misses"), (3, "CWs"), (4, "FAs")]]
-        )
+        self.perf_plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.perf_plot.getAxis("bottom").setTextPen("#94a3b8")
+        self.perf_plot.getAxis("bottom").setPen("#243044")
+        self.perf_plot.setLabel("bottom", "Count", color="#94a3b8")
+
+        perf_left = self.perf_plot.getAxis("left")
+        perf_left.setWidth(56)
+        perf_left.setTextPen("#cbd5e1")
+        perf_left.setPen("#243044")
+        perf_left.setStyle(autoReduceTextSpace=False, tickTextOffset=6)
+        perf_left.setTicks([[(1, "Hits"), (2, "Misses"), (3, "CWs"), (4, "FAs")]])
+
         bar_brushes = [
-            QColor(17, 138, 178),
-            QColor(6, 214, 160),
-            QColor(255, 209, 102),
-            QColor(239, 71, 111),
+            QColor("#06d6a0"),  # Hits
+            QColor("#ffd166"),  # Misses
+            QColor("#38bdf8"),  # CWs
+            QColor("#ef476f"),  # FAs
         ]
         self.perf_bars = pg.BarGraphItem(
             x0=[0, 0, 0, 0],
             y=[1, 2, 3, 4],
-            height=0.6,
+            height=0.58,
             width=[0, 0, 0, 0],
             brushes=bar_brushes,
+            pen=pg.mkPen(None),
         )
         self.perf_plot.addItem(self.perf_bars)
-        grid.addWidget(self.perf_plot, 1, 15, 4, 5)
+        perf_lay.addWidget(self.perf_plot, 1)
+        right_split.addWidget(perf_card)
+
+        # Psychometric Card
+        psych_card = self._make_card()
+        psych_lay = QVBoxLayout(psych_card)
+        psych_lay.setContentsMargins(12, 10, 12, 10)
+        psych_lay.setSpacing(6)
+        psych_lay.addWidget(self._make_section_title("Psychometric Curve"))
 
         self.psych_plot = pg.PlotWidget()
-        self.psych_plot.setBackground("#000000")
-        self.psych_plot.setLabel("bottom", "Stimulus Amplitude")
-        self.psych_plot.setLabel("left", "P(hit)")
-        self.psych_plot.setYRange(0, 1.05, padding=0)
-        x_ticks = [0.0] + list(self.cfg.sig_amps)
-        self.psych_plot.setXRange(0, max(x_ticks) if max(x_ticks) > 0 else 1.0, padding=0.05)
-        self.psych_plot.getAxis("bottom").setTicks([[(v, str(v)) for v in x_ticks]])
-        self.psych_curve = self.psych_plot.plot(
-            x_ticks,
-            [0.0] * len(x_ticks),
-            pen=pg.mkPen(QColor(131, 56, 236), width=2),
-            symbol="o",
-            symbolSize=8,
-            symbolBrush=QColor(131, 56, 236),
+        self.psych_plot.setBackground("#0b0f16")
+        self.psych_plot.showGrid(x=True, y=True, alpha=0.16)
+        self.psych_plot.getAxis("bottom").enableAutoSIPrefix(False)
+        self.psych_plot.getAxis("left").enableAutoSIPrefix(False)
+        self.psych_plot.getAxis("bottom").setTextPen("#94a3b8")
+        self.psych_plot.getAxis("bottom").setPen("#243044")
+        self.psych_plot.getAxis("left").setTextPen("#94a3b8")
+        self.psych_plot.getAxis("left").setPen("#243044")
+        self.psych_plot.setLabel("bottom", "Stimulus Amplitude (V)", color="#94a3b8")
+        self.psych_plot.setLabel("left", "P(hit)", color="#94a3b8")
+        self.psych_plot.setYRange(-0.02, 1.06, padding=0)
+        self.psych_plot.addItem(
+            pg.InfiniteLine(
+                pos=0.5,
+                angle=0,
+                pen=pg.mkPen(148, 163, 184, 65, width=1, style=Qt.DashLine),
+            )
         )
-        grid.addWidget(self.psych_plot, 5, 15, 5, 5)
 
-        quit_btn = QPushButton("Quit")
-        quit_btn.setStyleSheet("font-size: 16px; font-weight: bold;")
-        quit_btn.clicked.connect(self.close)
-        grid.addWidget(quit_btn, 10, 18, 1, 2)
+        self.psych_curve = self.psych_plot.plot(
+            [],
+            [],
+            pen=pg.mkPen(QColor("#a78bfa"), width=2.4),
+            symbol="o",
+            symbolSize=9,
+            symbolBrush=QColor("#38bdf8"),
+            symbolPen=pg.mkPen("#f8fafc", width=1.2),
+        )
+        self._update_psych_axes()
+        psych_lay.addWidget(self.psych_plot, 1)
+        right_split.addWidget(psych_card)
 
-        for col in range(4, 15):
-            grid.setColumnStretch(col, 2)
-        for col in range(15, 20):
-            grid.setColumnStretch(col, 1)
+        right_split.setSizes([310, 380])
+        lay.addWidget(right_split, 1)
+        return panel
+
+    def _add_kpi_tile(
+        self, parent_layout: QHBoxLayout, label: str, initial: str, accent: str
+    ) -> QLabel:
+        tile = QFrame()
+        tile.setObjectName("kpiTile")
+        tlay = QVBoxLayout(tile)
+        tlay.setContentsMargins(10, 8, 10, 8)
+        tlay.setSpacing(2)
+
+        lbl = QLabel(label)
+        lbl.setObjectName("kpiLabel")
+        val = QLabel(initial)
+        val.setObjectName("kpiValue")
+        val.setStyleSheet(f"color: {accent}; font-size: 17px; font-weight: 700;")
+
+        tlay.addWidget(lbl)
+        tlay.addWidget(val)
+        parent_layout.addWidget(tile, 1)
+        return val
+
+    def _set_config_file_badge(self, text: str, tooltip: str, kind: str) -> None:
+        self.config_file_label.setText(text)
+        self.config_file_label.setToolTip(tooltip)
+        if kind == "json":
+            self.config_file_label.setStyleSheet(
+                "background-color: #092e25; color: #34d399; "
+                "border: 1px solid #145a47; border-radius: 6px; "
+                "padding: 5px 8px; font-size: 11.5px; font-weight: 600;"
+            )
+        elif kind == "modified":
+            self.config_file_label.setStyleSheet(
+                "background-color: #2b2108; color: #ffd166; "
+                "border: 1px solid #6b5314; border-radius: 6px; "
+                "padding: 5px 8px; font-size: 11.5px; font-weight: 600;"
+            )
+        else:
+            self.config_file_label.setStyleSheet(
+                "background-color: #0b0f16; color: #94a3b8; "
+                "border: 1px solid #243044; border-radius: 6px; "
+                "padding: 5px 8px; font-size: 11.5px; font-weight: 600;"
+            )
+
+    def _update_config_summary(self) -> None:
+        lo, hi = self.cfg.iti_len
+        iti_str = f"{lo:g}s" if lo == hi else f"{lo:g}–{hi:g}s"
+        self.cfg_summary_badge.setText(
+            f"{self.cfg.n_trials} trials  ·  ITI {iti_str}  ·  {self.cfg.teensy_fs // 1000:g} kHz"
+        )
+
+    def _update_psych_axes(self) -> None:
+        x_ticks = [0.0] + list(self.cfg.sig_amps)
+        x_max = max(x_ticks) if max(x_ticks) > 0 else 1.0
+        self.psych_plot.setXRange(-0.04 * x_max, x_max * 1.06, padding=0)
+        self.psych_plot.getAxis("bottom").setTicks(
+            [[(v, "0" if v == 0 else f"{v:g}") for v in x_ticks]]
+        )
+        self.psych_curve.setData(x_ticks, [0.0] * len(x_ticks))
+
+    def _update_outcome_badges(self, active_code: int) -> None:
+        if active_code == self._last_highlight:
+            return
+        self._last_highlight = active_code
+        for code, _, bg, fg in _OUTCOME_SPECS:
+            lbl = self.outcome_labels[code]
+            if code == active_code:
+                lbl.setStyleSheet(
+                    f"background-color: {bg}; color: {fg}; "
+                    f"border: 1.5px solid {fg}; border-radius: 8px; "
+                    "font-size: 16px; font-weight: 800; letter-spacing: 1px;"
+                )
+            else:
+                lbl.setStyleSheet(
+                    "background-color: #141a24; color: #52627a; "
+                    "border: 1px solid #1f2a3c; border-radius: 8px; "
+                    "font-size: 16px; font-weight: 700; letter-spacing: 1px;"
+                )
 
     def _populate_ports(self) -> None:
         current = self.port_combo.currentText()
@@ -312,6 +935,13 @@ class OhBehaveWindow(QMainWindow):
             self.stop_run()
             self.teensy.disconnect()
             self.connect_btn.setText("Connect")
+            self.connect_btn.setObjectName("connectBtn")
+            self.connect_btn.style().unpolish(self.connect_btn)
+            self.connect_btn.style().polish(self.connect_btn)
+            self.conn_status_badge.setText("● Disconnected")
+            self.conn_status_badge.setObjectName("statusDisconnected")
+            self.conn_status_badge.style().unpolish(self.conn_status_badge)
+            self.conn_status_badge.style().polish(self.conn_status_badge)
             self.port_combo.setEnabled(True)
         else:
             port = self.port_combo.currentText().strip()
@@ -324,6 +954,14 @@ class OhBehaveWindow(QMainWindow):
                 QMessageBox.critical(self, "Serial Connection Failed", str(exc))
                 return
             self.connect_btn.setText("Disconnect")
+            self.connect_btn.setObjectName("disconnectBtn")
+            self.connect_btn.style().unpolish(self.connect_btn)
+            self.connect_btn.style().polish(self.connect_btn)
+            self.conn_status_badge.setText(f"● Connected")
+            self.conn_status_badge.setToolTip(f"Connected to {port} @ {self.cfg.baud_rate} baud")
+            self.conn_status_badge.setObjectName("statusConnected")
+            self.conn_status_badge.style().unpolish(self.conn_status_badge)
+            self.conn_status_badge.style().polish(self.conn_status_badge)
             self.port_combo.setEnabled(False)
             time.sleep(0.2)
             print("Stream stats:", self.teensy.get_stream_stats())
@@ -334,13 +972,18 @@ class OhBehaveWindow(QMainWindow):
         )
         if folder:
             self.path_label.setText(folder)
+            self.path_label.setToolTip(folder)
 
     def _select_run_type(self, run_type: int) -> None:
         self.selected_run_type = run_type
-        active_style = "background-color: #1f4e5f; border-color: #75f5f3; font-weight: bold;"
-        self.detect_btn.setStyleSheet(active_style if run_type == 1 else "")
-        self.pair_btn.setStyleSheet(active_style if run_type == 2 else "")
-        self.live_btn.setStyleSheet(active_style if run_type == 4 else "")
+        for btn, code in (
+            (self.detect_btn, 1),
+            (self.pair_btn, 2),
+            (self.live_btn, 4),
+        ):
+            btn.setObjectName("modeBtnActive" if run_type == code else "modeBtn")
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
         self.runner.set_idle_title_for_mode(run_type)
 
     def start_run(self) -> None:
@@ -353,6 +996,7 @@ class OhBehaveWindow(QMainWindow):
         self.detect_btn.setEnabled(False)
         self.pair_btn.setEnabled(False)
         self.live_btn.setEnabled(False)
+        self.config_btn.setEnabled(False)
         self.runner.start(
             run_type=self.selected_run_type,
             base_save_dir=self.path_label.text(),
@@ -370,6 +1014,64 @@ class OhBehaveWindow(QMainWindow):
         self.detect_btn.setEnabled(True)
         self.pair_btn.setEnabled(True)
         self.live_btn.setEnabled(True)
+        self.config_btn.setEnabled(True)
+
+    def open_config_window(self) -> None:
+        if self.config_window is None:
+            self.config_window = ConfigWindow(self.cfg, parent=self)
+            self.config_window.config_applied.connect(self.apply_config)
+        else:
+            self.config_window.set_config_source(
+                self._config_source_path, self._config_source_baseline
+            )
+            self.config_window.load_from_config(self.cfg)
+        self.config_window.show()
+        self.config_window.raise_()
+        self.config_window.activateWindow()
+
+    def apply_config(self, new_cfg: ExperimentConfig) -> None:
+        if self.runner.is_running:
+            QMessageBox.warning(
+                self,
+                "Run Active",
+                "Stop the current run before applying configuration changes.",
+            )
+            return
+
+        prev_fs = self.cfg.teensy_fs
+        prev_disp = self.cfg.n_sec_disp
+        prev_baud = self.cfg.baud_rate
+
+        copy_config_into(self.cfg, new_cfg)
+
+        if self.config_window is not None:
+            text, tip, kind = self.config_window.config_source_label(new_cfg)
+            self._config_source_path = self.config_window.current_config_path
+            if kind != "modified":
+                self._config_source_baseline = copy.deepcopy(new_cfg)
+            self._set_config_file_badge(text, tip, kind)
+
+        if self.cfg.teensy_fs != prev_fs or self.cfg.n_sec_disp != prev_disp:
+            self.teensy.update_display_config()
+
+        self._plot_step = self.cfg.plot_step
+        self._x_disp = self.teensy.x_axis[:: self._plot_step]
+        self.main_plot.setXRange(0, self.cfg.n_sec_disp, padding=0)
+        self._update_psych_axes()
+        self._update_config_summary()
+
+        self.runner.apply_config(self.cfg)
+
+        if self.teensy.is_connected:
+            self.teensy.sync_parameters()
+            if self.cfg.baud_rate != prev_baud:
+                QMessageBox.information(
+                    self,
+                    "Reconnect Required",
+                    "Baud rate changed. Disconnect and reconnect the serial port to use the new baud rate.",
+                )
+        else:
+            self._populate_ports()
 
     def _refresh_ui(self) -> None:
         state = self.runner.snapshot_ui_state()
@@ -378,7 +1080,6 @@ class OhBehaveWindow(QMainWindow):
             snapshots = self.teensy.get_trace_snapshots()
             for idx, curve in enumerate(self.curves):
                 curve.setData(self._x_disp, snapshots[idx][:: self._plot_step], connect="finite")
-
         else:
             for curve in self.curves:
                 curve.setData([], [])
@@ -386,12 +1087,8 @@ class OhBehaveWindow(QMainWindow):
         if not state["is_running"] and self.end_btn.isEnabled():
             self._set_idle_buttons()
 
-        self.main_plot.setTitle(state["title_text"], color="#FFFFFF", size="14pt")
-
-        hi = state["highlight"]
-        for code, lbl in self.outcome_labels.items():
-            color = "#00FFFF" if code == hi else "#808080"
-            lbl.setStyleSheet(f"font-size: 26px; font-weight: bold; color: {color};")
+        self.trace_title_label.setText(state["title_text"])
+        self._update_outcome_badges(state["highlight"])
 
         if state["perf_dirty"]:
             self.runner.clear_perf_dirty()
@@ -399,10 +1096,23 @@ class OhBehaveWindow(QMainWindow):
             p_hit_counts = state["p_hit_counts"]
 
             self.perf_bars.setOpts(width=counts)
-            self.perf_plot.setXRange(0, max(counts) + 1.0, padding=0)
+            self.perf_plot.setXRange(0, max(max(counts) + 1.0, 5.0), padding=0)
+
+            total_trials = sum(counts)
+            self.kpi_trials_val.setText(str(total_trials))
+
+            go_denom = counts[0] + counts[1]
+            if go_denom > 0:
+                self.kpi_hit_val.setText(f"{100.0 * counts[0] / go_denom:.0f}%")
+            else:
+                self.kpi_hit_val.setText("—")
 
             fa_denom = counts[3] + counts[2]
             fa_rate = (counts[3] / fa_denom) if fa_denom > 0 else 0.0
+            if fa_denom > 0:
+                self.kpi_fa_val.setText(f"{100.0 * fa_rate:.0f}%")
+            else:
+                self.kpi_fa_val.setText("—")
 
             hit_rates = []
             for j in range(len(self.cfg.sig_amps)):
@@ -412,6 +1122,8 @@ class OhBehaveWindow(QMainWindow):
             self.psych_curve.setData([0.0] + list(self.cfg.sig_amps), [fa_rate] + hit_rates)
 
     def closeEvent(self, event) -> None:
+        if self.config_window is not None:
+            self.config_window.close()
         self.ui_timer.stop()
         self.runner.stop()
         self.teensy.shutdown()

@@ -87,6 +87,15 @@ class TaskRunner:
         with self.lock:
             self.perf_dirty = False
 
+    def apply_config(self, cfg: ExperimentConfig) -> None:
+        """Update config reference and reset psychometric array shape when idle."""
+        with self.lock:
+            self.cfg = cfg
+            if not self.is_running:
+                self.n_resp_types = [0, 0, 0, 0]
+                self.p_hit_counts = np.zeros((2, len(cfg.sig_amps)), dtype=np.float64)
+                self.perf_dirty = True
+
     def _sleep_interruptible(self, seconds: float) -> None:
         end_t = time.perf_counter() + seconds
         while time.perf_counter() < end_t:

@@ -141,6 +141,18 @@ class TeensyController:
             ]
             self.last_frame_num = None
 
+    def update_display_config(self) -> None:
+        """Rebuild display buffers when teensy_fs or n_sec_disp changes."""
+        new_disp_len = self.cfg.disp_len
+        new_x_axis = np.arange(new_disp_len, dtype=np.float64) / float(self.cfg.teensy_fs)
+        with self.data_lock:
+            self.disp_len = new_disp_len
+            self.x_axis = new_x_axis
+            self.traces = [
+                np.full(self.disp_len, np.nan, dtype=np.float64) for _ in range(8)
+            ]
+            self.last_frame_num = None
+
     def get_stream_stats(self) -> dict[str, int]:
         with self.data_lock:
             return {
