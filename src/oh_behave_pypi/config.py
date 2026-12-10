@@ -15,7 +15,7 @@ class TeensyParams:
     waitForNextFrame: int = 0
     contingentStim: int = 0
     trigLen: int = 200
-    respLen: int = 3000
+    respLen: int = 700
     valveLen: int = 500
     consumeLen: int = 1000
     outLen: int = 1000
@@ -37,13 +37,13 @@ class ExperimentConfig:
 
     # Experiment structure
     baseln: float = 5.0
-    n_trials: int = 500
+    n_trials: int = 300
 
     # Piezo waveform parameters
     piezo_chan: int = 0
-    pulse_type: int = 5  # 0=whale, 1=square, 2=rampup, 3=rampdown, 4=pyramid, 5=gauss
-    pulse_len: int = 100  # ms
-    pulse_intrvl: int = 100  # ms
+    pulse_type: int = 0  # 0=whale, 1=square, 2=rampup, 3=rampdown, 4=pyramid, 5=gauss
+    pulse_len: int = 10  # ms
+    pulse_intrvl: int = 0  # ms
     pulse_reps: int = 10
 
     # Opto parameters
@@ -53,15 +53,15 @@ class ExperimentConfig:
     opto_len: int = 50  # ms
 
     # Trial distribution & ITI
-    iti_len: tuple[float, float] = (3.0, 3.0)
-    prcnt_go_p_alone: float = 1.0
-    prcnt_go_p_opto: float = 1.0
-    prcnt_opto: float = 1.0
-    sig_amps: list[float] = field(default_factory=lambda: [2.0])
-    prcnt_amps: list[float] = field(default_factory=lambda: [1.0])
+    iti_len: tuple[float, float] = (7.0, 14.0)
+    prcnt_go_p_alone: float = 0.5
+    prcnt_go_p_opto: float = 0.5
+    prcnt_opto: float = 0.5
+    sig_amps: list[float] = field(default_factory=lambda: [1.0,2.0])
+    prcnt_amps: list[float] = field(default_factory=lambda: [0.5,0.5])
     opto_times: list[int] = field(default_factory=lambda: [-200, -75, -50, -25])
 
-    n_start_gomax: int = 0
+    n_start_gomax: int = 5
     limit_repeats: bool = False
     n_repeats: int = 3
     n_resets: float = float("inf")
