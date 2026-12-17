@@ -1,4 +1,4 @@
-#include "WaveTable.h"
+#include "waveTable.h"
 #include <CircularBuffer.hpp> // Ensure you have this library installed
 #include <SPI.h>
 #include <Entropy.h>
@@ -11,25 +11,25 @@ Serial interaction
 
 const uint Fs = 10000;  // Teensy sampling rate
 
-bool enforceEarlyLick = false;  // error out if the mouse licks pre-stim
-uint lickMax = 20;              // how many licks are too many licks
-uint lickDebounce = 0.05 * Fs;  // so as not to over-count licks, mouse would have to lick >= 20 Hz for this to under-count
+volatile bool enforceEarlyLick = false;  // error out if the mouse licks pre-stim
+volatile uint lickMax = 20;              // how many licks are too many licks
+const uint lickDebounce = 0.05 * Fs;     // so as not to over-count licks, mouse would have to lick >= 20 Hz for this to under-count
 
-bool waitForNextFrame = false;  // if frame counting wait for a new frame to start to present a stimulus
-bool vacReward = true;          // whether to suck off reward using solenoid 2
+volatile bool waitForNextFrame = false;  // if frame counting wait for a new frame to start to present a stimulus
+volatile bool vacReward = true;          // whether to suck off reward using solenoid 2
 
-bool rewardAll = false; // for pairing/shaping
+volatile bool rewardAll = false; // for pairing/shaping
 
-uint contingentStim = 0;  // index of the analog channel that the animal is responding to / detecting
+volatile uint contingentStim = 0;  // index of the analog channel that the animal is responding to / detecting
 
 // time lengths
-uint trigLen = Fs * 0.2;   // trigger lenght in seconds
-uint respLen = Fs * 2;     // how long from stim start is a response considered valid,
-uint valveLen = Fs * 1;    // how long to open reward valve in samples
-uint consumeLen = Fs * 3;  // how long from reward administration does the animal have to consume the reward
-uint vacLen = Fs * 1;      // how long to open reward valve in samples
-uint removeLen = Fs * 1;
-uint transmitLen = Fs * 1;
+volatile uint trigLen = Fs * 0.2;   // trigger length in samples
+volatile uint respLen = Fs * 2;     // how long from stim start is a response considered valid
+volatile uint valveLen = Fs * 1;    // how long to open reward valve in samples
+volatile uint consumeLen = Fs * 3;  // how long from reward administration does the animal have to consume the reward
+volatile uint vacLen = Fs * 1;      // how long to open vac valve in samples
+volatile uint removeLen = Fs * 1;
+volatile uint transmitLen = Fs * 1;
 
 bool reportData = true;
 
@@ -113,24 +113,21 @@ volatile bool trigEnd = false;
 volatile uint32_t trigT = 0;
 
 // waveform parameters to be set over serial for each of the 4 DAC channels
-volatile uint waveType[4] = { 1, 1, 1, 1 };   // wave types: 0 = whale, 1 = square
-volatile uint waveDur[4] = { 20, 0, 0, 0 };   // duration of pulse, fixed for whale right now, set via serial in ms, converted to sample points
-volatile uint waveAmp[4] = { 0, 0, 0, 0 };    // max voltage amplitude, in 12bit - 0-4095
+volatile uint waveType[4] = { 1, 1, 1, 1 };   // wave types: 0=whale, 1=square, 2=rampup, 3=rampdown, 4=pyramid, 5=gauss
+volatile uint waveDur[4] = { 20, 0, 0, 0 };   // duration of pulse, set via serial in ms, converted to sample points
+volatile uint waveAmp[4] = { 0, 0, 0, 0 };    // max voltage amplitude, in 12bit (0-4095)
 volatile uint waveIPI[4] = { 20, 0, 0, 0 };   // duration between pulses, set via serial in ms, converted to sample points
 volatile uint waveReps[4] = { 5, 0, 0, 0 };   // number of times to repeat wave pulse and interpulse interval
-volatile uint rampStep[4] = { 0, 0, 0, 0 };   // specific to ramping variables
-volatile uint whaleStep[4] = { 0, 0, 0, 0 };  // specific to asymcosin variables
-volatile float whalePhase[4] = {0.0, 0.0, 0.0, 0.0};  // specific to gauss variables
-volatile float gaussStep[4] = {0.0, 0.0, 0.0, 0.0};  // specific to gauss variables
-volatile float gaussPhase[4] = {0.0, 0.0, 0.0, 0.0};  // specific to gauss variables
-volatile uint waveBase[4] = { 0, 0, 0, 0 };   // baseline prior to stimulus onset, in ms, allows for offsets between the stimuli, set via serial in ms, converted to sample points
+volatile float whaleStep[4] = { 0.0f, 0.0f, 0.0f, 0.0f };  // specific to asymCos variables
+volatile float whalePhase[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; // specific to asymCos variables
+volatile float gaussStep[4] = { 0.0f, 0.0f, 0.0f, 0.0f };  // specific to gauss variables
+volatile float gaussPhase[4] = { 0.0f, 0.0f, 0.0f, 0.0f }; // specific to gauss variables
+volatile uint waveBase[4] = { 0, 0, 0, 0 };   // baseline prior to stimulus onset, in ms, converted to sample points
 // waveform tracking
 volatile uint wavIncrmntr[4] = { 0, 0, 0, 0 };  // for keeping track of where we are in a given stimulus presentation
-volatile uint repCntr[4] = { 0, 0, 0, 0 };      // for keeping track of pulse repitions
+volatile uint repCntr[4] = { 0, 0, 0, 0 };      // for keeping track of pulse repetitions
 volatile uint ipiCntr[4] = { 0, 0, 0, 0 };      // for keeping track of where we are in an interpulse interval
 volatile uint BaseCntr[4] = { 0, 0, 0, 0 };     // for keeping track of where we are in a baseline period
-volatile uint whaleCntr[4] = { 0, 0, 0, 0 };    // tracking whale stim
-volatile uint gaussCntr[4] = { 0, 0, 0, 0 };    // tracking gauss stim
 volatile uint waveParams[7] = { 0, 0, 0, 0, 0, 0, 0 };
 volatile bool inIpi[4] = { false, false, false, false };
 volatile bool inBase[4] = { true, true, true, true };
@@ -248,7 +245,7 @@ void close_valve2();
 void fireTrig();
 void queueTelemetry();
 uint8_t computeTelemetryChecksum(const BinaryTelemetryFrame &pkt);
-int linspace(float const n, float const d1, float const d2, int const i);
+uint16_t linspace(float const n, float const d1, float const d2, uint const i);
 void write_4channel_sync(uint16_t ch1, uint16_t ch2, uint16_t ch3, uint16_t ch4);
 
 void setup() {
@@ -499,9 +496,8 @@ void endOfTrialCleanUp() {
       inBase[i] = true;
       BaseCntr[i] = 0;
       repCntr[i] = 0;
-      whaleCntr[i] = 0;
-      gaussCntr[i] = 0;
-      gaussPhase[i] = 0.0;
+      whalePhase[i] = 0.0f;
+      gaussPhase[i] = 0.0f;
       wavIncrmntr[i] = 0;
       inIpi[i] = false;
       ipiCntr[i] = 0;
@@ -563,7 +559,7 @@ void waveWrite() {
   if (!stimEnd) {
     // Waveform generator loop
     for (int i = 0; i < 4; i++) {  
-      if (waveDur[i] <= 0) {       
+      if (waveDur[i] == 0 || waveReps[i] == 0) {       
         stimOn[i] = false;
       }
       if (stimOn[i]) {                       
@@ -584,75 +580,76 @@ void waveWrite() {
         } else {  
           stimBegin[i] = true;     
           if (waveType[i] == 0) {  // Whale stim
-
-          //------------------------------------------------------------------------
             int indexA = (int)whalePhase[i];
+            if (indexA < 0) indexA = 0;
+            if (indexA >= SamplesNum) indexA = SamplesNum - 1;
             int indexB = indexA + 1;
-
             if (indexB >= SamplesNum) {
               indexB = 0; 
             }
 
-            float fraction = whalePhase[i] - indexA;                            
-            float fineInterp = (float)asymCos[indexA] + fraction * ((float)asymCos[indexB] - (float)asymCos[indexA]); // linear interpolation
-            
-            curVal[i] = (int)round((fineInterp / 4095.0) * (float)waveAmp[i]);
+            float fraction = whalePhase[i] - (float)indexA;
+            float fineInterp = (float)asymCos[indexA] + fraction * ((float)asymCos[indexB] - (float)asymCos[indexA]);
+            float scaled = roundf((fineInterp / 4095.0f) * (float)waveAmp[i]);
+            if (scaled < 0.0f) scaled = 0.0f;
+            if (scaled > 4095.0f) scaled = 4095.0f;
+            curVal[i] = (uint16_t)scaled;
 
             whalePhase[i] += whaleStep[i];
-
-            if (whalePhase[i] >= SamplesNum) {
-              whalePhase[i] -= SamplesNum; 
+            if (whalePhase[i] >= (float)SamplesNum) {
+              whalePhase[i] -= (float)SamplesNum; 
             }
 
           } else if (waveType[i] == 1) {  // Square wave
-            curVal[i] = waveAmp[i];
+            curVal[i] = (uint16_t)(waveAmp[i] > waveMax ? waveMax : waveAmp[i]);
           } else if (waveType[i] == 2) {  // Ramp up
-            curVal[i] = linspace((float)waveDur[i], 0, (float)waveAmp[i], wavIncrmntr[i]);
+            curVal[i] = linspace((float)waveDur[i], 0.0f, (float)waveAmp[i], wavIncrmntr[i]);
           } else if (waveType[i] == 3) {  // Ramp down
-            curVal[i] = linspace((float)waveDur[i], (float)waveAmp[i], 0, wavIncrmntr[i]);
+            curVal[i] = linspace((float)waveDur[i], (float)waveAmp[i], 0.0f, wavIncrmntr[i]);
           } else if (waveType[i] == 4) {  // Pyramid
-            if (wavIncrmntr[i] < waveDur[i] / 2) {
-              curVal[i] = linspace((float)waveDur[i] / 2, 0, (float)waveAmp[i], wavIncrmntr[i]);
+            uint halfUp = waveDur[i] / 2;
+            uint halfDown = waveDur[i] - halfUp;
+            if (wavIncrmntr[i] < halfUp) {
+              curVal[i] = linspace((float)halfUp, 0.0f, (float)waveAmp[i], wavIncrmntr[i]);
             } else {
-              curVal[i] = linspace((float)waveDur[i] / 2, (float)waveAmp[i], 0, wavIncrmntr[i] - waveDur[i] / 2);
+              curVal[i] = linspace((float)halfDown, (float)waveAmp[i], 0.0f, wavIncrmntr[i] - halfUp);
             }
-          } else if (waveType[i] == 5 && waveDur[i] > 0) {  // Gauss (Your beautifully fixed code)
+          } else if (waveType[i] == 5) {  // Gauss
             int indexA = (int)gaussPhase[i];
+            if (indexA < 0) indexA = 0;
+            if (indexA >= SamplesNum) indexA = SamplesNum - 1;
             int indexB = indexA + 1;
-
             if (indexB >= SamplesNum) {
               indexB = 0; 
             }
 
-            float fraction = gaussPhase[i] - indexA;                            
+            float fraction = gaussPhase[i] - (float)indexA;
             float fineInterp = (float)gauss[indexA] + fraction * ((float)gauss[indexB] - (float)gauss[indexA]);
-            curVal[i] = (int)round((fineInterp / 4095.0) * (float)waveAmp[i]);
+            float scaled = roundf((fineInterp / 4095.0f) * (float)waveAmp[i]);
+            if (scaled < 0.0f) scaled = 0.0f;
+            if (scaled > 4095.0f) scaled = 4095.0f;
+            curVal[i] = (uint16_t)scaled;
 
             gaussPhase[i] += gaussStep[i];
-
-            if (gaussPhase[i] >= SamplesNum) {
-              gaussPhase[i] -= SamplesNum; 
+            if (gaussPhase[i] >= (float)SamplesNum) {
+              gaussPhase[i] -= (float)SamplesNum; 
             }
           }
           wavIncrmntr[i] = wavIncrmntr[i] + 1;
         }
 
         if (wavIncrmntr[i] >= waveDur[i]) {    
-          if (repCntr[i] < waveReps[i] - 1) {  
+          if (waveReps[i] > 0 && repCntr[i] < waveReps[i] - 1) {  
             repCntr[i] = repCntr[i] + 1;       
-            whaleCntr[i] = 0;
-            whalePhase[i] = 0;
-            gaussCntr[i] = 0;
-            gaussPhase[i] = 0.0;
+            whalePhase[i] = 0.0f;
+            gaussPhase[i] = 0.0f;
             wavIncrmntr[i] = 0;  
-            inIpi[i] = true;     
+            inIpi[i] = (waveIPI[i] > 0);
             curVal[i] = 0;
           } else {  
             repCntr[i] = 0;
-            whaleCntr[i] = 0;
-            whalePhase[i] = 0;
-            gaussCntr[i] = 0;
-            gaussPhase[i] = 0;
+            whalePhase[i] = 0.0f;
+            gaussPhase[i] = 0.0f;
             wavIncrmntr[i] = 0;
             inIpi[i] = false;  
             stimOn[i] = false;
@@ -742,35 +739,44 @@ void parseData() {
   if (newData == true) {
     char *strtokIndx; 
     strtokIndx = strtok((char *)receivedChars, ",");  
+    if (strtokIndx == NULL) {
+      newData = false;
+      return;
+    }
     msgCode = *strtokIndx;
     
     if (msgCode == 'W') {  
+      for (int k = 0; k < 7; k++) {
+        waveParams[k] = 0;
+      }
       ptr = strtok(NULL, ",");
       while ((ptr != NULL) && (cntr < 7)) {
-        waveParams[cntr] = atoi(ptr);
+        int rawVal = atoi(ptr);
+        waveParams[cntr] = (rawVal < 0) ? 0 : (uint)rawVal;
         cntr++;
         ptr = strtok(NULL, ",");
       }
       
       uint targetChan = waveParams[0];
       if (targetChan > 3) {
-        //Bad channel selection, defaulting to channel 0
+        // Bad channel selection, defaulting to channel 0
         targetChan = 0;
       }
       
+      uint clampedAmp = (waveParams[3] > waveMax) ? waveMax : waveParams[3];
+
       // Calculate temporal boundaries locally
       uint calculatedDur = (uint)round((waveParams[2] / 1000.0) * Fs);
       
-      // the whale and gaussian have fixed minimum length, currently 25ms
-      if ((waveParams[1] == 0 || waveParams[1] == 5) && calculatedDur <= SamplesNum) {
-        calculatedDur = SamplesNum-1;
+      // Whale and Gaussian LUT waveforms require a minimum duration when active
+      if ((waveParams[1] == 0 || waveParams[1] == 5) && calculatedDur > 0 && calculatedDur <= SamplesNum) {
+        calculatedDur = SamplesNum - 1;
       }
       
       uint calculatedIPI  = (uint)round((waveParams[4] / 1000.0) * Fs);
       uint calculatedBase = (uint)round((waveParams[6] / 1000.0) * Fs);
-      uint calculatedRamp = (uint)ceil((float)waveParams[3] / calculatedDur);
-      uint calculatedWhale = (float)(SamplesNum-1) / (float)calculatedDur;
-      float calculatedGauss = (float)(SamplesNum-1) / (float)calculatedDur;
+      float calculatedWhale = (calculatedDur > 0) ? ((float)(SamplesNum - 1) / (float)calculatedDur) : 0.0f;
+      float calculatedGauss = (calculatedDur > 0) ? ((float)(SamplesNum - 1) / (float)calculatedDur) : 0.0f;
 
       // ========================================================
       // ATOMIC UPDATE ZONE: Safely push new parameters to arrays
@@ -779,11 +785,10 @@ void parseData() {
       chanSelect = targetChan;
       waveType[chanSelect] = waveParams[1];
       waveDur[chanSelect] = calculatedDur;
-      waveAmp[chanSelect] = waveParams[3];
+      waveAmp[chanSelect] = clampedAmp;
       waveIPI[chanSelect] = calculatedIPI;
       waveReps[chanSelect] = waveParams[5];
       waveBase[chanSelect] = calculatedBase;
-      rampStep[chanSelect] = calculatedRamp;
       whaleStep[chanSelect] = calculatedWhale;
       gaussStep[chanSelect] = calculatedGauss; 
       interrupts();
@@ -791,40 +796,51 @@ void parseData() {
        
     } else if (msgCode == 'S') {                                                             
       ptr = strtok(NULL, ",");
-      noInterrupts();
-      State = atoi(ptr);
-      interrupts();
+      if (ptr != NULL) {
+        int rawState = atoi(ptr);
+        if (rawState >= 0) {
+          noInterrupts();
+          State = (uint)rawState;
+          interrupts();
+        }
+      }
     } else if (msgCode == 'P') {  
       ptr = strtok(NULL, ",");
-      param_id = atoi(ptr);
-      ptr = strtok(NULL, ",");
-      param_val = atoi(ptr);
-      
-      noInterrupts(); // Guard configuration updates
-      if (param_id == 1) {  
-        enforceEarlyLick = (param_val == 1);
-      } else if (param_id == 2) {  
-        lickMax = param_val;
-      } else if (param_id == 3) {  
-        waitForNextFrame = (param_val == 1);
-      } else if (param_id == 4) {  
-        contingentStim = param_val;
-      } else if (param_id == 5) {  
-        trigLen = (uint)round((param_val / 1000.0) * Fs);
-      } else if (param_id == 6) {  
-        respLen = (uint)round((param_val / 1000.0) * Fs);
-      } else if (param_id == 7) {  
-        valveLen = (uint)round((param_val / 1000.0) * Fs);
-      } else if (param_id == 8) {  
-        consumeLen = (uint)round((param_val / 1000.0) * Fs);     
-      } else if (param_id == 10) {  
-        transmitLen = (uint)round((param_val / 1000.0) * Fs);
-      } else if (param_id == 11) {  
-        removeLen = (uint)round((param_val / 1000.0) * Fs);
-      } else if (param_id == 12) {  
-        rewardAll = (param_val == 1);
+      if (ptr != NULL) {
+        int rawId = atoi(ptr);
+        ptr = strtok(NULL, ",");
+        if (ptr != NULL && rawId >= 0) {
+          int rawVal = atoi(ptr);
+          param_id = (uint)rawId;
+          param_val = (rawVal < 0) ? 0 : (uint)rawVal;
+          
+          noInterrupts(); // Guard configuration updates
+          if (param_id == 1) {  
+            enforceEarlyLick = (param_val == 1);
+          } else if (param_id == 2) {  
+            lickMax = param_val;
+          } else if (param_id == 3) {  
+            waitForNextFrame = (param_val == 1);
+          } else if (param_id == 4) {  
+            contingentStim = (param_val < 4) ? param_val : 0;
+          } else if (param_id == 5) {  
+            trigLen = (uint)round((param_val / 1000.0) * Fs);
+          } else if (param_id == 6) {  
+            respLen = (uint)round((param_val / 1000.0) * Fs);
+          } else if (param_id == 7) {  
+            valveLen = (uint)round((param_val / 1000.0) * Fs);
+          } else if (param_id == 8) {  
+            consumeLen = (uint)round((param_val / 1000.0) * Fs);     
+          } else if (param_id == 10) {  
+            transmitLen = (uint)round((param_val / 1000.0) * Fs);
+          } else if (param_id == 11) {  
+            removeLen = (uint)round((param_val / 1000.0) * Fs);
+          } else if (param_id == 12) {  
+            rewardAll = (param_val == 1);
+          }
+          interrupts();
+        }
       }
-      interrupts();
     }
     newData = false;
   }
@@ -916,22 +932,36 @@ void close_valve2() {
   valveChan2State = false;
 }
 
-int linspace(float const n, float const d1, float const d2, int const i) {
-  float n1 = n - 1.0f;
-  return (int)roundf(d1 + ((float)i * (d2 - d1) / n1));
+uint16_t linspace(float const n, float const d1, float const d2, uint const i) {
+  float v;
+  if (n <= 1.0f) {
+    v = roundf(d2);
+  } else {
+    float frac = (float)i / (n - 1.0f);
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    v = roundf(d1 + frac * (d2 - d1));
+  }
+  if (v < 0.0f) v = 0.0f;
+  if (v > 4095.0f) v = 4095.0f;
+  return (uint16_t)v;
 }
 
 // Updates all 4 analog channels 
 void inline write_4channel_sync(uint16_t ch1, uint16_t ch2, uint16_t ch3, uint16_t ch4) {
   // Bit 15: A/B (0=Ch A, 1=Ch B)
-  // Bit 14: BUF (0=Unbuffered VREF — allows full 0V to 3.3V swing without buffer dropout)
+  // Bit 14: BUF (1=Buffered VREF, 0=Unbuffered VREF)
   // Bit 13: GA  (1=1x Gain, 0=2x Gain)
   // Bit 12: SHDN (1=Active output)
-  
-  uint16_t p1 = (0 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch1 & 0x0FFF); // Chip 1, Ch A (0x3000 | ch1)
-  uint16_t p2 = (1 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch2 & 0x0FFF); // Chip 1, Ch B (0xB000 | ch2)
-  uint16_t p3 = (0 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch3 & 0x0FFF); // Chip 2, Ch A (0x3000 | ch3)
-  uint16_t p4 = (1 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch4 & 0x0FFF); // Chip 2, Ch B (0xB000 | ch4)
+  if (ch1 > 4095) ch1 = 4095;
+  if (ch2 > 4095) ch2 = 4095;
+  if (ch3 > 4095) ch3 = 4095;
+  if (ch4 > 4095) ch4 = 4095;
+
+  uint16_t p1 = (0 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch1 & 0x0FFF); // Chip 1, Ch A
+  uint16_t p2 = (1 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch2 & 0x0FFF); // Chip 1, Ch B
+  uint16_t p3 = (0 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch3 & 0x0FFF); // Chip 2, Ch A
+  uint16_t p4 = (1 << 15) | (1 << 14) | (0 << 13) | (1 << 12) | (ch4 & 0x0FFF); // Chip 2, Ch B
 
 
     SPI.beginTransaction(SPISettings(20000000, MSBFIRST, SPI_MODE0));
